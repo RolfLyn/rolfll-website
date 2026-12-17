@@ -286,7 +286,7 @@ export function giftErrorPage(): string {
 
 export function giftAdminPage(d: {
   base: string; csrf: string; text: string; photos: EventPhoto[]; gift: Gift | null; state: GiftState | null;
-  today: string; flash?: string; error?: string;
+  today: string; flash?: string; error?: string; archived?: boolean;
 }): string {
   const csrf = `<input type="hidden" name="csrf" value="${escapeHtml(d.csrf)}">`;
   const at = (path: string) => escapeHtml(`${d.base}/admin/gift${path}`);
@@ -328,6 +328,10 @@ ${bookForm(s.booked.lines.join('\n'), 'Save the lines')}
 <h1>Gift</h1>
 ${d.flash ? `<p class="flash">${escapeHtml(d.flash)}</p>` : ''}
 ${errorLine(d.error)}
+${d.gift ? (d.archived
+    ? `<p class="hint">The gift is archived: it is kept, and hidden from her.</p>
+<form method="post" action="${at('/archive')}">${csrf}<input type="hidden" name="archived" value="0"><button type="submit">Show the gift again</button></form>`
+    : `<form method="post" action="${at('/archive')}" onsubmit="return confirm('Archive the gift? It is kept, and hidden from her until you show it again.')">${csrf}<input type="hidden" name="archived" value="1"><button type="submit">Archive the gift</button></form>`) : ''}
 <form method="get" action="${at('/preview')}"><label>Preview as of <input type="date" name="on" value="${escapeHtml(d.today)}"></label> <button type="submit">Preview</button></form>
 <h2>Her side</h2>
 ${status}

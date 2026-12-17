@@ -3,6 +3,7 @@ import { EMPTY_DRAFT, type GameDraft } from './game';
 import { GAME_SCRIPT, GAME_STYLE } from './game-script';
 import { escapeHtml, formatEmphasis } from './html';
 import { skyMarkup, SKY_STYLE } from './sky';
+import { countdownMarkup, COUNTDOWN_STYLE, type Countdown } from './countdown';
 import { EMPTY_MEETING, MEETING_PLACE_MAX, type Meeting, type MeetingDraft, type Sky } from './meetings';
 import type { Answer, Reply } from './replies';
 import { splitNote, equationFigure, hasDrawings } from './equations';
@@ -362,13 +363,14 @@ const UNREAD_SCRIPT = `<script>
 })();
 </script>`;
 
-export function readerPage({ current, archive, mediaBase, preview = false, sky = null, replies = null, reply, unsent, afterDark = null, reading = null, event = null, gift = null, home = null }: {
+export function readerPage({ current, archive, mediaBase, preview = false, sky = null, replies = null, reply, unsent, afterDark = null, reading = null, event = null, gift = null, home = null, countdown = null }: {
   current: Note | null; archive: Note[]; mediaBase: string; preview?: boolean; sky?: Sky | null;
   replies?: Reply[] | null; reply?: ReplyForm; unsent?: string; afterDark?: { href: string; newest: string } | null;
   reading?: { href: string; unread: boolean } | null;
   event?: { href: string; title: string; waiting: boolean } | null;
   gift?: { href: string; title: string; waiting: boolean } | null;
   home?: { href: string; title: string; hint: string; waiting: boolean } | null;
+  countdown?: Countdown | null;
 }): string {
   const form = preview ? undefined : reply;
   const area = (n: Note) => (replies ? replyArea({ field: 'date', value: n.date, anchor: `note-${n.date}` }, replies.find((r) => r.date === n.date), form, unsent === n.date) : '');
@@ -395,7 +397,8 @@ ${archive.map((n) => `<article${n.game ? ` data-game="${escapeHtml(n.date)}"` : 
     ? `\n${games.map((n) => gameData(n, preview)).join('\n')}\n<style>${GAME_STYLE}</style>\n${GAME_SCRIPT}`
     : '';
   const replyScript = replies && form && (current || archive.length) ? `\n${REPLY_SCRIPT}` : '';
-  const top = sky ? `<style>${SKY_STYLE}</style>\n${skyMarkup(sky)}\n` : '';
+  const count = countdown ? `<style>${COUNTDOWN_STYLE}</style>\n${countdownMarkup(countdown)}\n` : '';
+  const top = count + (sky ? `<style>${SKY_STYLE}</style>\n${skyMarkup(sky)}\n` : '');
   const door = afterDark
     ? `
 <p class="after-dark-link"><a href="${escapeHtml(afterDark.href)}" data-newest="${escapeHtml(afterDark.newest)}">☾ Daily affirmations… after dark</a></p>

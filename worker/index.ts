@@ -1,3 +1,4 @@
+import { countdown as countdownOn } from './countdown';
 import { todayInCopenhagen, noteDay, isValidDate, nextEmptyDate } from './dates';
 import {
   parseNotes, selectForReader, upsertNote, removeNote, attachmentKeys, findByMediaKey, MEDIA_KEY,
@@ -84,6 +85,8 @@ const GIFT_KEY = 'gift';
 const GIFT_STATE_KEY = 'gift_state';
 const GIFT_PHOTOS_KEY = 'gift_photos';
 const GIFT_BOOKING_KEY = 'gift_booking';
+/** "1" while the gift is archived (kept, but hidden from her); "0" or absent otherwise. */
+const GIFT_ARCHIVED_KEY = 'gift_archived';
 const PLANS_KEY = 'plans';
 const PLANS_READ_KEY = 'plans_read';
 const PLAN_PICKS_KEY = 'plan_picks';
@@ -99,7 +102,7 @@ const PLAN_ROUTE = new RegExp(`^(/admin)?/reading-room/plans?/(${UUID_PART})$`);
 const PICKS_ROUTE = new RegExp(`^/reading-room/plans/(${UUID_PART})/picks$`);
 const FLASH: Record<string, string> = {
   'photos-added': 'Photos added.', 'photo-removed': 'Photo removed.', cleared: 'Her picks are cleared.',
-  saved: 'Saved.', deleted: 'Deleted.', 'gift-cleared': 'Her side of the gift is cleared.', booked: 'Marked booked.', unbooked: 'Booking undone. She can pick a day again.', 'meeting-saved': 'Meeting saved.', 'meeting-removed': 'Meeting removed.',
+  saved: 'Saved.', deleted: 'Deleted.', 'gift-cleared': 'Her side of the gift is cleared.', 'gift-archived': 'The gift is archived. It is kept, and hidden from her.', 'gift-shown': 'The gift shows for her again.', booked: 'Marked booked.', unbooked: 'Booking undone. She can pick a day again.', 'meeting-saved': 'Meeting saved.', 'meeting-removed': 'Meeting removed.',
   'home-on': 'The banner is on.', 'home-off': 'The banner is off.', 'home-added': 'Pictures added.', 'home-saved': 'Saved.',
   'home-deleted': 'Picture deleted.', 'home-cleared': 'Her scores are cleared.',
   'home-round': 'The round is saved. Add the pictures for the new round, then switch the banner on.',
@@ -153,6 +156,10 @@ async function loadEventPhotos(kv: KV): Promise<EventPhoto[]> {
 
 async function loadEventPicks(kv: KV, eventId: string): Promise<EventPicks> {
   return parsePicks(await kv.get(EVENT_PICKS_KEY), eventId);
+}
+
+async function giftArchived(kv: KV): Promise<boolean> {
+  return (await kv.get(GIFT_ARCHIVED_KEY)) === '1';
 }
 
 async function loadGift(kv: KV): Promise<Gift | null> {
@@ -400,7 +407,7 @@ async function eventWayIn(kv: KV, cfg: Config, today: string): Promise<{ href: s
 
 async function giftWayIn(kv: KV, cfg: Config, today: string): Promise<{ href: string; title: string; waiting: boolean } | null> {
   const gift = await tryLoad(() => loadGift(kv), 'gift');
-  if (!gift || !isGiftShowing(gift, today)) return null;
+  if (!gift || !isGiftShowing(gift, today) || await giftArchived(kv)) return null;
   const state = await tryLoad(() => loadGiftState(kv, gift.id), 'gift state');
   return state ? { href: `${cfg.base}/gift`, title: gift.title, waiting: giftWaiting(gift, state) } : null;
 }
@@ -414,7 +421,7 @@ async function showGift(request: Request, kv: KV, cfg: Config, now: Date): Promi
   let state: GiftState;
   try {
     gift = await loadGift(kv);
-    if (!gift || !isGiftShowing(gift, today)) return notFound();
+    if (!gift || !isGiftShowing(gift, today) || await giftArchived(kv)) return notFound();
     photos = await loadGiftPhotos(kv);
     state = await loadGiftState(kv, gift.id);
   } catch (error) {
@@ -442,7 +449,7 @@ async function handleGiftSave(request: Request, kv: KV, cfg: Config, now: Date):
   let state: GiftState;
   try {
     gift = await loadGift(kv);
-    if (!gift || !isGiftShowing(gift, today)) return notFound();
+    if (!gift || !isGiftShowing(gift, today) || await giftArchived(kv)) return notFound();
     state = await loadGiftState(kv, gift.id);
   } catch (error) {
     console.error(error);
@@ -547,6 +554,7 @@ async function showReader(request: Request, kv: KV, cfg: Config, now: Date, url:
   const books = await tryLoad(() => loadBooks(kv), 'books');
   const played = await tryLoad(() => loadPlayed(kv), 'played books');
   return html(readerPage({
+    countdown: countdownOn(day),
     event: await eventWayIn(kv, cfg, today),
     gift: await giftWayIn(kv, cfg, day),
     home: await homeWayIn(kv, cfg),
@@ -824,6 +832,7 @@ async function showPreview(request: Request, kv: KV, cfg: Config, now: Date, url
   const meetings = await tryLoad(() => loadMeetings(kv), 'meetings');
   return html(readerPage({
     current: note, archive: [], mediaBase: `${cfg.base}/admin/media`, preview: true,
+    countdown: countdownOn(note.date),
     sky: meetings && skyFor(notes, meetings, note.date),
     replies: await tryLoad(() => loadReplies(kv), 'replies'),
   }));
@@ -858,7 +867,7 @@ async function showMedia(
     if (!asAdmin) {
       const today = noteDay(now);
       const gift = await tryLoad(() => loadGift(env.NOTES), 'gift');
-      if (!gift || !isGiftShowing(gift, today) || !giftPhotoKeys(gift, giftPhotos).includes(key)) return notFound();
+      if (!gift || !isGiftShowing(gift, today) || await giftArchived(env.NOTES) || !giftPhotoKeys(gift, giftPhotos).includes(key)) return notFound();
     }
     return (await serveMedia(env.MEDIA, key, request, 'no-store')) ?? notFound();
   }
@@ -1159,7 +1168,7 @@ async function renderGiftAdmin(
   }
   const unreadable = raw !== null && !gift ? 'The saved gift could not be read. Fix it below and save.' : undefined;
   return html(giftAdminPage({
-    base: cfg.base, csrf: await csrfToken(session, cfg.secret), text, photos, gift, state, today: noteDay(now),
+    base: cfg.base, csrf: await csrfToken(session, cfg.secret), text, photos, gift, state, today: noteDay(now), archived: await giftArchived(kv),
     flash: view.flash, error: [view.error, unreadable].filter(Boolean).join(' ') || undefined,
   }), status);
 }
@@ -1194,7 +1203,7 @@ async function showGiftPreview(request: Request, kv: KV, cfg: Config, now: Date,
 }
 
 async function giftAdminAction(
-  request: Request, env: Env, cfg: Config, now: Date, action: 'save' | 'photos' | 'photo-delete' | 'book' | 'unbook' | 'clear',
+  request: Request, env: Env, cfg: Config, now: Date, action: 'save' | 'photos' | 'photo-delete' | 'book' | 'unbook' | 'clear' | 'archive',
 ): Promise<Response> {
   const home = `${cfg.base}/admin/gift`;
   const session = await adminSession(request, cfg, now);
@@ -1203,6 +1212,14 @@ async function giftAdminAction(
   if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
   const kv = env.NOTES;
   const again = (view: { text?: string; error?: string }, status = 400) => renderGiftAdmin(kv, cfg, session, now, view, status);
+  if (action === 'archive') {
+    if (field(form, 'archived') === '1') {
+      await kv.put(GIFT_ARCHIVED_KEY, '1');
+      return redirect(`${home}?msg=gift-archived`);
+    }
+    await kv.put(GIFT_ARCHIVED_KEY, '0');
+    return redirect(`${home}?msg=gift-shown`);
+  }
   if (action === 'clear') {
     const gift = await tryLoad(() => loadGift(kv), 'gift');
     await kv.put(GIFT_STATE_KEY, herSide(emptyGiftState(gift?.id ?? '')));
@@ -2001,6 +2018,7 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/gift/book': return await giftAdminAction(request, env, cfg, now, 'book');
       case 'POST /admin/gift/unbook': return await giftAdminAction(request, env, cfg, now, 'unbook');
       case 'POST /admin/gift/clear': return await giftAdminAction(request, env, cfg, now, 'clear');
+      case 'POST /admin/gift/archive': return await giftAdminAction(request, env, cfg, now, 'archive');
       case 'GET /reading-room': return await showReadingRoom(request, kv, cfg, now, url);
       case 'POST /reading-room/song-played': return await handleSongPlayed(request, kv, cfg, now);
       case 'POST /reading-room/album-seen': return await handleAlbumSeen(request, kv, cfg, now);
