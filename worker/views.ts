@@ -2,6 +2,7 @@ import { GAME_LIMITS, type Note } from './notes';
 import { EMPTY_DRAFT, type GameDraft } from './game';
 import { GAME_SCRIPT, GAME_STYLE } from './game-script';
 import { escapeHtml, formatEmphasis } from './html';
+import { ZONES, DEFAULT_ZONE, type ZoneId } from './dates';
 import { skyMarkup, SKY_STYLE } from './sky';
 import { countdownMarkup, COUNTDOWN_STYLE, type Countdown } from './countdown';
 import { EMPTY_MEETING, MEETING_PLACE_MAX, type Meeting, type MeetingDraft, type Sky } from './meetings';
@@ -459,6 +460,8 @@ export interface AdminPageData {
   meetings?: Meeting[];
   /** The meeting fields as typed, after a rejected add. */
   meetingDraft?: MeetingDraft;
+  /** Where she is now, for the time switch. */
+  zone?: ZoneId;
   replies?: Reply[];
 }
 
@@ -522,6 +525,12 @@ ${d.flash ? `<p class="flash">${escapeHtml(d.flash)}</p>` : ''}
 ${errorLine(d.error)}
 <h2>Showing today (${formatDate(d.today)})</h2>
 <div class="box">${d.current ? formatEmphasis(d.current.text) : 'Nothing yet.'}</div>
+<form class="zone" method="post" action="${escapeHtml(`${d.base}/admin/zone`)}">
+  ${csrf}
+  <label>Her time <select name="zone">${(Object.keys(ZONES) as ZoneId[]).map((z) => `<option value="${z}"${z === (d.zone ?? DEFAULT_ZONE) ? ' selected' : ''}>${ZONES[z].name}</option>`).join('')}</select></label>
+  <button type="submit">Save</button>
+</form>
+<p class="hint">Each new note goes live at 4am where she is.</p>
 ${meetingsSection(d.base, csrf, d.meetings ?? [], d.meetingDraft ?? EMPTY_MEETING)}
 <h2>Write a note</h2>
 <form class="write" method="post" enctype="multipart/form-data" action="${escapeHtml(`${d.base}/admin/save`)}">

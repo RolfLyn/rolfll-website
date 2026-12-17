@@ -5,9 +5,19 @@ export function todayInCopenhagen(now: Date = new Date()): string {
   return dateIn(TIME_ZONE, now);
 }
 
-/** The day her daily notes are on: each new note goes live at 4am in Singapore. */
-export function noteDay(now: Date = new Date()): string {
-  return dateIn('Asia/Singapore', new Date(now.getTime() - 4 * 3_600_000));
+/** The places she can be, for the admin's time switch. Singapore is where she mostly is. */
+export const ZONES = {
+  singapore: { name: 'Singapore', tz: 'Asia/Singapore' },
+  seattle: { name: 'Seattle', tz: 'America/Los_Angeles' },
+  denmark: { name: 'Denmark', tz: 'Europe/Copenhagen' },
+} as const;
+export type ZoneId = keyof typeof ZONES;
+export const DEFAULT_ZONE: ZoneId = 'singapore';
+export const isZone = (value: unknown): value is ZoneId => typeof value === 'string' && Object.hasOwn(ZONES, value);
+
+/** The day her daily notes are on: each new note goes live at 4am where she is. */
+export function noteDay(now: Date = new Date(), timeZone: string = ZONES[DEFAULT_ZONE].tz): string {
+  return dateIn(timeZone, new Date(now.getTime() - 4 * 3_600_000));
 }
 
 function dateIn(timeZone: string, now: Date): string {

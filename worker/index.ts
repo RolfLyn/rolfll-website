@@ -1,5 +1,5 @@
 import { countdown as countdownOn } from './countdown';
-import { todayInCopenhagen, noteDay, isValidDate, nextEmptyDate } from './dates';
+import { todayInCopenhagen, noteDay as noteDayIn, isValidDate, nextEmptyDate, ZONES, DEFAULT_ZONE, isZone, type ZoneId } from './dates';
 import {
   parseNotes, selectForReader, upsertNote, removeNote, attachmentKeys, findByMediaKey, MEDIA_KEY,
   type Note, type Attachment,
@@ -87,6 +87,8 @@ const GIFT_PHOTOS_KEY = 'gift_photos';
 const GIFT_BOOKING_KEY = 'gift_booking';
 /** "1" while the gift is archived (kept, but hidden from her); "0" or absent otherwise. */
 const GIFT_ARCHIVED_KEY = 'gift_archived';
+/** Where she is, for the time switch: a key of ZONES. */
+const READER_ZONE_KEY = 'reader_zone';
 const PLANS_KEY = 'plans';
 const PLANS_READ_KEY = 'plans_read';
 const PLAN_PICKS_KEY = 'plan_picks';
@@ -102,7 +104,7 @@ const PLAN_ROUTE = new RegExp(`^(/admin)?/reading-room/plans?/(${UUID_PART})$`);
 const PICKS_ROUTE = new RegExp(`^/reading-room/plans/(${UUID_PART})/picks$`);
 const FLASH: Record<string, string> = {
   'photos-added': 'Photos added.', 'photo-removed': 'Photo removed.', cleared: 'Her picks are cleared.',
-  saved: 'Saved.', deleted: 'Deleted.', 'gift-cleared': 'Her side of the gift is cleared.', 'gift-archived': 'The gift is archived. It is kept, and hidden from her.', 'gift-shown': 'The gift shows for her again.', booked: 'Marked booked.', unbooked: 'Booking undone. She can pick a day again.', 'meeting-saved': 'Meeting saved.', 'meeting-removed': 'Meeting removed.',
+  saved: 'Saved.', deleted: 'Deleted.', 'gift-cleared': 'Her side of the gift is cleared.', 'gift-archived': 'The gift is archived. It is kept, and hidden from her.', 'gift-shown': 'The gift shows for her again.', booked: 'Marked booked.', unbooked: 'Booking undone. She can pick a day again.', 'meeting-saved': 'Meeting saved.', 'zone-saved': 'Her time is saved.', 'meeting-removed': 'Meeting removed.',
   'home-on': 'The banner is on.', 'home-off': 'The banner is off.', 'home-added': 'Pictures added.', 'home-saved': 'Saved.',
   'home-deleted': 'Picture deleted.', 'home-cleared': 'Her scores are cleared.',
   'home-round': 'The round is saved. Add the pictures for the new round, then switch the banner on.',
@@ -122,6 +124,8 @@ interface Config {
   readerPassword: string;
   adminPassword: string;
   secret: string;
+  /** Where she is: her new note goes live at 4am there. */
+  zone: ZoneId;
 }
 
 function html(body: string, status = 200, extra: Record<string, string> = {}): Response {
@@ -156,6 +160,22 @@ async function loadEventPhotos(kv: KV): Promise<EventPhoto[]> {
 
 async function loadEventPicks(kv: KV, eventId: string): Promise<EventPicks> {
   return parsePicks(await kv.get(EVENT_PICKS_KEY), eventId);
+}
+
+/** Where she is, from the admin's time switch; Singapore when unset, odd or unreadable. */
+async function readerZone(kv: KV): Promise<ZoneId> {
+  try {
+    const stored = await kv.get(READER_ZONE_KEY);
+    return isZone(stored) ? stored : DEFAULT_ZONE;
+  } catch (error) {
+    console.error(error);
+    return DEFAULT_ZONE;
+  }
+}
+
+/** Her day: it turns at 4am where she is. */
+function noteDay(now: Date, cfg: Config): string {
+  return noteDayIn(now, ZONES[cfg.zone].tz);
 }
 
 async function giftArchived(kv: KV): Promise<boolean> {
@@ -415,7 +435,7 @@ async function giftWayIn(kv: KV, cfg: Config, today: string): Promise<{ href: st
 async function showGift(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
   const session = await readerSession(request, cfg, now);
   if (!session) return html(readerLoginPage({ action: `${cfg.base}/login` }));
-  const today = noteDay(now);
+  const today = noteDay(now, cfg);
   let gift: Gift | null;
   let photos: EventPhoto[];
   let state: GiftState;
@@ -444,7 +464,7 @@ async function handleGiftSave(request: Request, kv: KV, cfg: Config, now: Date):
   if (!session) return redirect(cfg.base);
   const form = await readForm(request);
   if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
-  const today = noteDay(now);
+  const today = noteDay(now, cfg);
   let gift: Gift | null;
   let state: GiftState;
   try {
@@ -547,7 +567,7 @@ async function showReader(request: Request, kv: KV, cfg: Config, now: Date, url:
   const session = await readerSession(request, cfg, now);
   if (!session) return html(readerLoginPage({ action: `${cfg.base}/login` }));
   const today = todayInCopenhagen(now);
-  const day = noteDay(now);
+  const day = noteDay(now, cfg);
   const notes = await loadNotes(kv);
   const meetings = await tryLoad(() => loadMeetings(kv), 'meetings');
   const entries = await tryLoad(() => loadEntries(kv), 'after dark');
@@ -578,7 +598,7 @@ async function handleReply(request: Request, kv: KV, cfg: Config, now: Date): Pr
   const form = await readForm(request);
   if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
   const date = field(form, 'date');
-  const today = noteDay(now);
+  const today = noteDay(now, cfg);
   if (!(await loadNotes(kv)).some((n) => n.date === date && n.date <= today)) return notFound();
   const answer = parseReplyForm((name) => field(form, name));
   if (!answer) return redirect(`${cfg.base}?unsent=${date}#note-${date}`);
@@ -785,7 +805,7 @@ interface AdminView {
 async function renderAdmin(
   kv: KV, notes: Note[], cfg: Config, now: Date, session: string, view: AdminView, status = 200,
 ): Promise<Response> {
-  const today = noteDay(now);
+  const today = noteDay(now, cfg);
   const meetings = await tryLoad(() => loadMeetings(kv), 'meetings');
   const replies = await tryLoad(() => loadReplies(kv), 'replies');
   const problems = [meetings ? '' : 'Meetings could not be read.', replies ? '' : 'Replies could not be read.'];
@@ -800,12 +820,13 @@ async function renderAdmin(
     meetings: meetings ?? [],
     replies: replies ?? [],
     csrf: await csrfToken(session, cfg.secret),
+    zone: cfg.zone,
     roomNew: await picksWaitingForHim(kv),
   }), status);
 }
 
-function freshForm(notes: Note[], now: Date): Note {
-  return { date: nextEmptyDate(notes.map((n) => n.date), noteDay(now)), text: '' };
+function freshForm(notes: Note[], now: Date, cfg: Config): Note {
+  return { date: nextEmptyDate(notes.map((n) => n.date), noteDay(now, cfg)), text: '' };
 }
 
 async function adminSession(request: Request, cfg: Config, now: Date): Promise<string | null> {
@@ -818,7 +839,7 @@ async function showAdmin(request: Request, kv: KV, cfg: Config, now: Date, url: 
   if (!session) return html(adminLoginPage({ action: `${cfg.base}/admin/login` }));
   const notes = await loadNotes(kv);
   const editing = notes.find((n) => n.date === url.searchParams.get('edit'));
-  const form = editing ?? freshForm(notes, now);
+  const form = editing ?? freshForm(notes, now, cfg);
   const msg = url.searchParams.get('msg') ?? '';
   const flash = Object.hasOwn(FLASH, msg) ? FLASH[msg] : undefined;
   return renderAdmin(kv, notes, cfg, now, session, { form, original: editing?.date, flash, game: gameToDraft(editing?.game) });
@@ -845,7 +866,7 @@ async function showMedia(
   if (!session) return notFound();
   const note = findByMediaKey(await loadNotes(env.NOTES), key);
   if (note) {
-    if (!asAdmin && note.date > noteDay(now)) return notFound();
+    if (!asAdmin && note.date > noteDay(now, cfg)) return notFound();
     return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   }
   const keepsake = (await tryLoad(() => loadSongs(env.NOTES), 'songs'))?.some((x) => x.audio.key === key) ||
@@ -865,7 +886,7 @@ async function showMedia(
   const giftPhotos = (await tryLoad(() => loadGiftPhotos(env.NOTES), 'gift photos')) ?? [];
   if (giftPhotos.some((p) => p.key === key)) {
     if (!asAdmin) {
-      const today = noteDay(now);
+      const today = noteDay(now, cfg);
       const gift = await tryLoad(() => loadGift(env.NOTES), 'gift');
       if (!gift || !isGiftShowing(gift, today) || await giftArchived(env.NOTES) || !giftPhotoKeys(gift, giftPhotos).includes(key)) return notFound();
     }
@@ -1168,7 +1189,7 @@ async function renderGiftAdmin(
   }
   const unreadable = raw !== null && !gift ? 'The saved gift could not be read. Fix it below and save.' : undefined;
   return html(giftAdminPage({
-    base: cfg.base, csrf: await csrfToken(session, cfg.secret), text, photos, gift, state, today: noteDay(now), archived: await giftArchived(kv),
+    base: cfg.base, csrf: await csrfToken(session, cfg.secret), text, photos, gift, state, today: noteDay(now, cfg), archived: await giftArchived(kv),
     flash: view.flash, error: [view.error, unreadable].filter(Boolean).join(' ') || undefined,
   }), status);
 }
@@ -1183,7 +1204,7 @@ async function showGiftAdmin(request: Request, kv: KV, cfg: Config, now: Date, u
 async function showGiftPreview(request: Request, kv: KV, cfg: Config, now: Date, url: URL): Promise<Response> {
   if (!(await adminSession(request, cfg, now))) return html(adminLoginPage({ action: `${cfg.base}/admin/login` }));
   const on = url.searchParams.get('on') ?? '';
-  const day = isValidDate(on) ? on : noteDay(now);
+  const day = isValidDate(on) ? on : noteDay(now, cfg);
   let gift: Gift | null;
   let photos: EventPhoto[];
   try {
@@ -1659,6 +1680,20 @@ async function listSettingsAction(request: Request, kv: KV, cfg: Config, now: Da
   return redirect(`${cfg.base}/admin/after-dark/list/settings?msg=saved`);
 }
 
+async function zoneAction(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
+  const adminHome = `${cfg.base}/admin`;
+  const session = await adminSession(request, cfg, now);
+  if (!session) return redirect(adminHome);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  const zone = field(form, 'zone');
+  if (!isZone(zone)) {
+    return renderAdmin(kv, await loadNotes(kv), cfg, now, session, { form: freshForm(await loadNotes(kv), now, cfg), error: 'Pick one of the places in the list.' }, 400);
+  }
+  await kv.put(READER_ZONE_KEY, zone);
+  return redirect(`${adminHome}?msg=zone-saved`);
+}
+
 async function meetingAction(
   request: Request, kv: KV, cfg: Config, now: Date, action: 'save' | 'delete',
 ): Promise<Response> {
@@ -1675,7 +1710,7 @@ async function meetingAction(
   const parsed = parseMeetingForm((name) => field(form, name));
   if (!parsed.meeting) {
     const notes = await loadNotes(kv);
-    return renderAdmin(kv, notes, cfg, now, session, { form: freshForm(notes, now), error: parsed.error, meetingDraft: parsed.draft }, 400);
+    return renderAdmin(kv, notes, cfg, now, session, { form: freshForm(notes, now, cfg), error: parsed.error, meetingDraft: parsed.draft }, 400);
   }
   await kv.put(MEETINGS_KEY, JSON.stringify(upsertMeeting(meetings, parsed.meeting)));
   return redirect(`${adminHome}?msg=meeting-saved`);
@@ -1960,6 +1995,7 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
     readerPassword: env.READER_PASSWORD,
     adminPassword: env.ADMIN_PASSWORD,
     secret: env.COOKIE_SECRET,
+    zone: await readerZone(env.NOTES),
   };
   const kv = env.NOTES;
   try {
@@ -1978,6 +2014,7 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
     switch (`${method} ${sub}`) {
       case 'GET ': return await showReader(request, kv, cfg, now, url);
       case 'POST /reply': return await handleReply(request, kv, cfg, now);
+      case 'POST /admin/zone': return await zoneAction(request, kv, cfg, now);
       case 'POST /admin/meeting/save': return await meetingAction(request, kv, cfg, now, 'save');
       case 'POST /admin/meeting/delete': return await meetingAction(request, kv, cfg, now, 'delete');
       case 'POST /login': return await handleLogin(request, kv, cfg, now, 'reader');
