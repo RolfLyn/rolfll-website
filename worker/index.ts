@@ -995,6 +995,7 @@ async function adminAction(
   );
   if (photo) note.photo = photo;
   if (audio) note.audio = audio;
+  if (existing?.video) note.video = existing.video;
   if (gameForm.game) note.game = gameForm.game;
   const kept = original && original !== date ? removeNote(notes, original) : notes;
   const next = upsertNote(kept, note);

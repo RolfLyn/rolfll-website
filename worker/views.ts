@@ -50,6 +50,8 @@ main { max-width: 46rem; margin: 0 auto; padding: 16vh 1.25rem 4rem; }
 .message { font-size: clamp(1.6rem, 5vw, 2.2rem); line-height: 1.35; white-space: pre-line; margin: 0; animation: rise 1.8s ease-out both; }
 .photo { display: block; width: 100%; height: auto; border-radius: 0.6rem; margin: 1.75rem 0 0; animation: rise 1.8s ease-out both; }
 .sound { display: block; width: 100%; margin: 1.5rem 0 0; }
+.film { display: block; width: 100%; height: auto; border-radius: 0.6rem; margin: 1.75rem 0 0; background: #1b1424; }
+.archive .film { max-width: 16rem; margin: 0.75rem 0 0; }
 .heart { color: var(--accent); font-size: 1.4rem; text-align: center; margin: 3.5rem 0 2.5rem; }
 .archive h2 { font-weight: 500; font-style: italic; font-size: 1.1rem; color: var(--muted); margin: 0 0 1.5rem; }
 .archive article { border-top: 1px solid var(--line); padding: 1.25rem 0; }
@@ -274,6 +276,12 @@ function photoTag(note: Note, mediaBase: string, lazy: boolean): string {
   return `<img class="photo" src="${escapeHtml(`${mediaBase}/${note.photo.key}`)}" alt=""${lazy ? ' loading="lazy"' : ''}>`;
 }
 
+function filmTag(note: Note, mediaBase: string, lazy: boolean): string {
+  if (!note.video) return '';
+  const poster = note.video.poster ? ` poster="${escapeHtml(`${mediaBase}/${note.video.poster}`)}"` : '';
+  return `<video class="film" controls playsinline preload="${lazy ? 'none' : 'metadata'}"${poster} src="${escapeHtml(`${mediaBase}/${note.video.key}`)}"></video>`;
+}
+
 function soundTag(note: Note, mediaBase: string, lazy: boolean): string {
   if (!note.audio) return '';
   return `<audio class="sound" controls preload="${lazy ? 'none' : 'metadata'}" src="${escapeHtml(`${mediaBase}/${note.audio.key}`)}"></audio>`;
@@ -381,6 +389,7 @@ export function readerPage({ current, archive, mediaBase, preview = false, sky =
     ? `<p class="date">${formatDate(current.date)}</p>
 ${noteText(current.text, 'message')}
 ${photoTag(current, mediaBase, false)}
+${filmTag(current, mediaBase, false)}
 ${soundTag(current, mediaBase, false)}
 ${area(current)}`
     : '';
@@ -392,7 +401,7 @@ ${area(current)}`
   const past = archive.length
     ? `<div class="heart" aria-hidden="true">&#9825;</div>
 <section class="archive"><h2>Earlier notes</h2>
-${archive.map((n) => `<article${n.game ? ` data-game="${escapeHtml(n.date)}"` : ''}><p class="date">${formatDate(n.date)}</p>${noteText(n.text, 'text')}${photoTag(n, mediaBase, true)}${soundTag(n, mediaBase, true)}${area(n)}</article>`).join('\n')}
+${archive.map((n) => `<article${n.game ? ` data-game="${escapeHtml(n.date)}"` : ''}><p class="date">${formatDate(n.date)}</p>${noteText(n.text, 'text')}${photoTag(n, mediaBase, true)}${filmTag(n, mediaBase, true)}${soundTag(n, mediaBase, true)}${area(n)}</article>`).join('\n')}
 </section>`
     : '';
   const games = [current, ...archive].filter((n): n is Note => Boolean(n?.game));
@@ -500,7 +509,7 @@ export function adminPage(d: AdminPageData): string {
   const status = (n: Note) => (n.date === d.current?.date ? 'Showing now' : n.date > d.today ? 'Queued' : 'Past');
   const rows = d.notes.map((n) => `<li>
   <div class="meta">
-    <span>${formatDate(n.date)}<span class="tag">${status(n)}</span>${n.audio ? '<span class="tag">Sound</span>' : ''}${n.game ? '<span class="tag">Game</span>' : ''}${hasDrawings(n.text) ? '<span class="tag">Equation</span>' : ''}</span>
+    <span>${formatDate(n.date)}<span class="tag">${status(n)}</span>${n.audio ? '<span class="tag">Sound</span>' : ''}${n.video ? '<span class="tag">Film</span>' : ''}${n.game ? '<span class="tag">Game</span>' : ''}${hasDrawings(n.text) ? '<span class="tag">Equation</span>' : ''}</span>
     <span class="actions">
       <a href="${escapeHtml(`${d.base}/admin/preview?date=${n.date}`)}">Preview</a>
       <a href="${escapeHtml(`${d.base}/admin?edit=${n.date}`)}">Edit</a>

@@ -21,7 +21,13 @@ export interface Note {
   text: string;
   photo?: Attachment;
   audio?: Attachment;
+  /** A film that plays in the note, with an optional still shown before it plays. */
+  video?: Film;
   game?: Game;
+}
+
+export interface Film extends Attachment {
+  poster?: string;
 }
 
 export interface ReaderView {
@@ -35,6 +41,12 @@ export function isAttachment(value: unknown): value is Attachment {
   if (typeof value !== 'object' || value === null) return false;
   const { key, type } = value as Record<string, unknown>;
   return typeof key === 'string' && MEDIA_KEY.test(key) && typeof type === 'string';
+}
+
+function isFilm(value: unknown): value is Film {
+  if (!isAttachment(value)) return false;
+  const poster = (value as unknown as Record<string, unknown>).poster;
+  return poster === undefined || (typeof poster === 'string' && MEDIA_KEY.test(poster));
 }
 
 function isText(value: unknown, max: number): boolean {
@@ -69,6 +81,7 @@ export function parseNotes(raw: string | null): Note[] {
       typeof item.text !== 'string' ||
       (item.photo !== undefined && !isAttachment(item.photo)) ||
       (item.audio !== undefined && !isAttachment(item.audio)) ||
+      (item.video !== undefined && !isFilm(item.video)) ||
       (item.game !== undefined && !isGame(item.game))
     ) {
       throw new Error('Stored notes contain an invalid entry');
@@ -76,6 +89,7 @@ export function parseNotes(raw: string | null): Note[] {
     const note: Note = { date: item.date, text: item.text };
     if (item.photo) note.photo = { key: item.photo.key, type: item.photo.type };
     if (item.audio) note.audio = { key: item.audio.key, type: item.audio.type };
+    if (item.video) note.video = { key: item.video.key, type: item.video.type, ...(item.video.poster ? { poster: item.video.poster } : {}) };
     if (item.game) note.game = copyGame(item.game);
     return note;
   });
@@ -99,9 +113,9 @@ export function removeNote(notes: Note[], date: string): Note[] {
 }
 
 export function attachmentKeys(note: Note): string[] {
-  return [note.photo?.key, note.audio?.key].filter((key): key is string => Boolean(key));
+  return [note.photo?.key, note.audio?.key, note.video?.key, note.video?.poster].filter((key): key is string => Boolean(key));
 }
 
 export function findByMediaKey(notes: Note[], key: string): Note | undefined {
-  return notes.find((n) => n.photo?.key === key || n.audio?.key === key);
+  return notes.find((n) => n.photo?.key === key || n.audio?.key === key || n.video?.key === key || n.video?.poster === key);
 }
