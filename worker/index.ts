@@ -57,6 +57,8 @@ import {
 } from './plans';
 import { renderMarkdown } from './markdown';
 import { planPage } from './plans-views';
+import { parseCrossword, opensIn, type Crossword } from './crossword';
+import { crosswordPage, shutPage } from './crossword-views';
 import type { Env, KV, R2 } from './types';
 
 const NOTES_KEY = 'notes';
@@ -89,6 +91,7 @@ const GIFT_BOOKING_KEY = 'gift_booking';
 const GIFT_ARCHIVED_KEY = 'gift_archived';
 /** Where she is, for the time switch: a key of ZONES. */
 const READER_ZONE_KEY = 'reader_zone';
+const CROSSWORD_KEY = 'crossword';
 const PLANS_KEY = 'plans';
 const PLANS_READ_KEY = 'plans_read';
 const PLAN_PICKS_KEY = 'plan_picks';
@@ -432,6 +435,34 @@ async function giftWayIn(kv: KV, cfg: Config, today: string): Promise<{ href: st
   return state ? { href: `${cfg.base}/gift`, title: gift.title, waiting: giftWaiting(gift, state) } : null;
 }
 
+async function loadCrossword(kv: KV): Promise<Crossword | null> {
+  return parseCrossword(await kv.get(CROSSWORD_KEY));
+}
+
+async function presentWayIn(kv: KV, cfg: Config, now: Date) {
+  const c = await tryLoad(() => loadCrossword(kv), 'crossword');
+  return c ? { href: `${cfg.base}/present`, title: c.shut.title, line: c.shut.line, left: opensIn(c, now) } : null;
+}
+
+// The server decides whether it is open, so nothing inside reaches her phone before then.
+async function showPresent(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
+  if (!(await readerSession(request, cfg, now))) return html(readerLoginPage({ action: `${cfg.base}/login` }));
+  const c = await loadCrossword(kv);
+  if (!c) return notFound();
+  const left = opensIn(c, now);
+  return html(left > 0 ? shutPage(c, left, cfg.base) : crosswordPage(c, cfg.base));
+}
+
+// For him: how it looks shut, or already open with ?open=1. Letters typed here are not kept.
+async function showPresentPreview(request: Request, kv: KV, cfg: Config, now: Date, url: URL): Promise<Response> {
+  if (!(await adminSession(request, cfg, now))) return html(adminLoginPage({ action: `${cfg.base}/admin/login` }));
+  const c = await loadCrossword(kv);
+  if (!c) return notFound();
+  const back = `${cfg.base}/admin`;
+  const left = opensIn(c, now);
+  return html(left > 0 && url.searchParams.get('open') !== '1' ? shutPage(c, left, back) : crosswordPage(c, back, true));
+}
+
 async function showGift(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
   const session = await readerSession(request, cfg, now);
   if (!session) return html(readerLoginPage({ action: `${cfg.base}/login` }));
@@ -576,6 +607,7 @@ async function showReader(request: Request, kv: KV, cfg: Config, now: Date, url:
   return html(readerPage({
     countdown: countdownOn(day),
     event: await eventWayIn(kv, cfg, today),
+    opening: await presentWayIn(kv, cfg, now),
     gift: await giftWayIn(kv, cfg, day),
     home: await homeWayIn(kv, cfg),
     reading: {
@@ -2045,6 +2077,8 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/event/photos': return await eventAdminAction(request, env, cfg, now, 'photos');
       case 'POST /admin/event/photos/delete': return await eventAdminAction(request, env, cfg, now, 'photo-delete');
       case 'POST /admin/event/clear': return await eventAdminAction(request, env, cfg, now, 'clear');
+      case 'GET /present': return await showPresent(request, kv, cfg, now);
+      case 'GET /admin/present': return await showPresentPreview(request, kv, cfg, now, url);
       case 'GET /gift': return await showGift(request, kv, cfg, now);
       case 'POST /gift/save': return await handleGiftSave(request, kv, cfg, now);
       case 'GET /admin/gift': return await showGiftAdmin(request, kv, cfg, now, url);
