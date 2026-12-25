@@ -7,9 +7,16 @@ import Footer from '../components/Footer.astro';
 interface Props {
   title: string;
   description: string;
+  /** The whole browser title, for pages where "Title · Name" reads badly. */
+  fullTitle?: string;
+  /** Keeps the page out of search and gives it no address of its own. */
+  noindex?: boolean;
 }
 
-const { title, description } = Astro.props;
+const { title, description, fullTitle, noindex = false } = Astro.props;
+const pageTitle = fullTitle ?? `${title} · Rolf Lyneborg Lund`;
+const address = new URL(Astro.url.pathname, Astro.site).href;
+const image = new URL('/og.png', Astro.site).href;
 ---
 <html lang="en">
   <head>
@@ -22,8 +29,23 @@ const { title, description } = Astro.props;
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <title>{title} &middot; Rolf Lyneborg Lund</title>
+    <title>{pageTitle}</title>
     <meta name="description" content={description} />
+    {noindex ? <meta name="robots" content="noindex" /> : (
+      <>
+        <link rel="canonical" href={address} />
+        <meta property="og:url" content={address} />
+      </>
+    )}
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Rolf Lyneborg Lund" />
+    <meta property="og:title" content={pageTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="I build machine learning systems on human data, and study what they actually do. Rolf Lyneborg Lund." />
+    <meta name="twitter:card" content="summary_large_image" />
     <ClientRouter />
     <noscript><style>.reveal{opacity:1;transform:none}</style></noscript>
   </head>

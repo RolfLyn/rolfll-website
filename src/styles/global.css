@@ -6,8 +6,8 @@
   --text: #e8e6df;
   --heading: #f3f1ea;
   --muted: #a8a69d;
-  --dim: #7d7b73;
-  --faint: #57554e;
+  --dim: #96948b;
+  --faint: #83817a;
   --accent: #e9c46a;
   --line: rgba(255, 255, 255, 0.09);
   --line-soft: rgba(255, 255, 255, 0.06);
@@ -187,7 +187,7 @@ main {
 .work-row:hover { background: rgba(255, 255, 255, 0.025); }
 .work-row__num { color: var(--accent); font-size: 13px; }
 .work-row__title { font-size: 14px; color: var(--text); }
-.work-row__title span { color: #6f6d66; }
+.work-row__title span { color: var(--dim); }
 .work-row__sep { font-style: normal; }
 .work-row__cat { font-size: 11px; color: var(--dim); }
 
@@ -296,8 +296,7 @@ main {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 16px;
-  flex-wrap: wrap;
+  gap: 28px;
 }
 .resume-entry__title { font-size: 17px; color: var(--heading); }
 .resume-entry__org { color: var(--dim); }
@@ -389,6 +388,7 @@ main {
 
 /* On phones the site name already links home, so the Home link makes room for the rest. */
 @media (max-width: 520px) {
+  .resume-entry__heading { flex-direction: column; gap: 4px; }
   .site-nav__inner { padding: 8px 28px; }
   .site-nav nav ul { gap: 18px; }
   .site-nav nav li:first-child { display: none; }
