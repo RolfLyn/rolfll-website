@@ -50,7 +50,7 @@ const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').repla
     {preview.map((project, i) => (
       <a class="work-row" href="/works">
         <span class="work-row__num">{String(i + 1).padStart(2, '0')}</span>
-        <span class="work-row__title">{slugify(project.data.title)} <span>: {project.data.subtitle}</span></span>
+        <span class="work-row__title">{slugify(project.data.title)} <span><i class="work-row__sep">: </i>{project.data.subtitle}</span></span>
         <span class="work-row__cat">{project.data.tags[0]}</span>
       </a>
     ))}

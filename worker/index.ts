@@ -2015,11 +2015,22 @@ async function homeAdminAction(
   return redirect(`${back}?msg=home-deleted`);
 }
 
+/**
+ * The public site. The 404 page is served from here, not with the `not_found_handling` setting:
+ * that setting makes browser visits skip this Worker, which would hide the private pages.
+ */
+async function publicPage(request: Request, env: Env): Promise<Response> {
+  const res = await env.ASSETS.fetch(request);
+  if (res.status !== 404 || (request.method !== 'GET' && request.method !== 'HEAD')) return res;
+  const page = await env.ASSETS.fetch(new Request(new URL('/404', request.url), { method: request.method }));
+  return page.ok ? new Response(page.body, { status: 404, headers: page.headers }) : res;
+}
+
 export async function handleRequest(request: Request, env: Env, now: Date): Promise<Response> {
   const base = normalizeBase(env.NOTES_PATH);
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
-  if (!base || (path !== base && !path.startsWith(`${base}/`))) return env.ASSETS.fetch(request);
+  if (!base || (path !== base && !path.startsWith(`${base}/`))) return publicPage(request, env);
   if (!env.READER_PASSWORD || !env.ADMIN_PASSWORD || !env.COOKIE_SECRET) {
     return html(errorPage('Not set up yet.'), 503);
   }

@@ -188,6 +188,7 @@ main {
 .work-row__num { color: var(--accent); font-size: 13px; }
 .work-row__title { font-size: 14px; color: var(--text); }
 .work-row__title span { color: #6f6d66; }
+.work-row__sep { font-style: normal; }
 .work-row__cat { font-size: 11px; color: var(--dim); }
 
 /* ---------- page head (works / resume / contact) ---------- */
@@ -384,4 +385,20 @@ main {
   .page-head__body, .project__body, .resume-section__body { padding-left: 0; }
   .page-head__body h1 { font-size: 40px; }
   .project__num { font-size: 32px; }
+}
+
+/* On phones the site name already links home, so the Home link makes room for the rest. */
+@media (max-width: 520px) {
+  .site-nav__inner { padding: 8px 28px; }
+  .site-nav nav ul { gap: 18px; }
+  .site-nav nav li:first-child { display: none; }
+  .site-nav__name, .site-nav nav a { display: block; padding: 12px 0; }
+  .work-row { grid-template-columns: 28px 1fr; gap: 12px; align-items: baseline; padding-right: 0; }
+  .work-row__title span { display: block; margin-top: 4px; }
+  .work-row__sep, .work-row__cat { display: none; }
+}
+
+@media (max-width: 350px) {
+  .site-nav__inner { padding-left: 20px; padding-right: 20px; }
+  .site-nav nav ul { gap: 12px; }
 }

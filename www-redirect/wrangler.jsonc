@@ -1,0 +1,8 @@
+// Deployed by hand, separately from the site: npx wrangler deploy -c www-redirect/wrangler.jsonc
+{
+  "name": "rolfll-www-redirect",
+  "compatibility_date": "2026-07-20",
+  "main": "index.ts",
+  "workers_dev": false,
+  "routes": [{ "pattern": "www.rolfll.com/*", "zone_name": "rolfll.com" }]
+}

@@ -30,6 +30,10 @@ No CMS — edit files, commit, push.
 
 Deployed via Cloudflare Workers (static assets), configured in `wrangler.jsonc` (`assets.directory` = `./dist`). Connected to GitHub repo `RolfLyn/rolfll-website` — push to `master` triggers a build (`npm run build`) and deploy automatically.
 
+`www.rolfll.com` is sent to `rolfll.com` by a separate small Worker in `www-redirect/`, deployed by hand: `npx wrangler deploy -c www-redirect/wrangler.jsonc`.
+
+Do not turn on `not_found_handling` in `wrangler.jsonc`: it makes browser visits skip the Worker, which hides the private pages. The Worker serves the 404 page itself.
+
 ## Before deploying
 
 - [x] Replace `AAU_PROFILE_URL` in `src/data/social.ts` with your real academic profile URL.
