@@ -9,6 +9,8 @@ import { BOOK_LIMITS, spineLook, type Book, type BookDraft, type Played } from '
 import type { EntryReply } from './after-dark';
 import { sideboard, keepsakesAdmin } from './keepsake-views';
 import { boxAdmin } from './keepsake-box-views';
+import { calendarWallItem, calendarAdmin, WALL_STYLE } from './calendar-views';
+import type { Plan as CalendarPlan } from './calendar';
 import type { BoxItem, BoxSeen } from './keepsake-box';
 import type { Song, AlbumPhoto } from './keepsakes';
 
@@ -200,7 +202,7 @@ export interface Keepsakes {
   box?: { items: BoxItem[]; seen: BoxSeen[]; href: string };
 }
 
-export function readingRoomPage({ books, played, replies, back, mediaBase, playAction, reply, open, unsent, preview, keepsakes, plans, planBase }: {
+export function readingRoomPage({ books, played, replies, back, mediaBase, playAction, reply, open, unsent, preview, keepsakes, plans, planBase, calendar }: {
   books: Book[]; played: Played[]; replies: EntryReply[] | null; back: string; mediaBase: string;
   playAction?: string; reply?: ReplyForm; open?: string; unsent?: string;
   /** The preview's own address: nothing is recorded and replies are off. */
@@ -211,6 +213,8 @@ export function readingRoomPage({ books, played, replies, back, mediaBase, playA
   plans?: { plans: Plan[]; read: PlanRead[] } | null;
   /** Where a document opens: her page, or admin's preview. */
   planBase?: string;
+  /** The wall calendar; null when it could not be read. */
+  calendar?: { plan: CalendarPlan; today: string; href: string; isNew: boolean } | null;
 }): string {
   const home = preview ?? `${back}/reading-room`;
   const form = preview ? undefined : reply;
@@ -231,7 +235,7 @@ ${replies ? replyArea({ field: 'id', value: b.id, anchor: `reply-${b.id}` }, rep
 <a class="close" href="${escapeHtml(home)}">Close</a>
 </article></div>`).join('\n');
   return roomShell(`<div class="top"><a href="${escapeHtml(back)}">Back to your notes</a><h1>The reading room</h1></div>
-${books.length ? '' : '<p class="quiet">Nothing on the shelf yet.</p>\n'}<div class="shelves"${recording}>
+${calendar && calendar.plan.stretches.length ? `<style>${WALL_STYLE}</style>${calendarWallItem(calendar)}\n` : ''}${books.length ? '' : '<p class="quiet">Nothing on the shelf yet.</p>\n'}<div class="shelves"${recording}>
 ${spines}
 </div>
 ${keepsakes ? sideboard({
@@ -263,6 +267,8 @@ export interface ReadingRoomAdminData {
   plans?: Omit<Parameters<typeof plansAdmin>[0], 'base' | 'csrf'>;
   /** The keepsake box section; left out when it could not be read. */
   box?: Omit<Parameters<typeof boxAdmin>[0], 'base' | 'csrf'>;
+  /** The wall calendar section; left out when it could not be read. */
+  calendar?: Omit<Parameters<typeof calendarAdmin>[0], 'base' | 'csrf'>;
 }
 
 export function readingRoomAdminPage(d: ReadingRoomAdminData): string {
@@ -306,5 +312,6 @@ ${errorLine(d.error)}
 <ul>${rows || '<li>No books yet.</li>'}</ul>
 ${d.keepsakes ? keepsakesAdmin({ base: d.base, csrf: d.csrf, ...d.keepsakes }) : ''}
 ${d.box ? boxAdmin({ base: d.base, csrf: d.csrf, ...d.box }) : ''}
+${d.calendar ? calendarAdmin({ base: d.base, csrf: d.csrf, ...d.calendar }) : ''}
 ${d.plans ? plansAdmin({ base: d.base, csrf: d.csrf, ...d.plans }) : ''}`);
 }

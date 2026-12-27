@@ -15,6 +15,12 @@ import {
   parseBoxForm, type BoxItem, type BoxDraft,
 } from './keepsake-box';
 import { boxPage, boxItemPage } from './keepsake-box-views';
+import {
+  parseCalendar, pickMonth, checkStretch, checkTravel, upsertStretch, removeStretch, upsertTravel, removeTravel,
+  type Plan as CalendarPlan, type Stretch, type TravelDay,
+} from './calendar';
+import type { StretchDraft, TravelDraft } from './calendar-views';
+import { calendarPage } from './calendar-views';
 import { gameToDraft, parseGameForm, type GameDraft } from './game';
 import { parseMeetings, upsertMeeting, removeMeeting, parseMeetingForm, skyFor, type MeetingDraft } from './meetings';
 import { parseReplies, parseReplyForm, setReply, moveReply, dropReply, type Reply } from './replies';
@@ -85,6 +91,8 @@ const ALBUM_KEY = 'album';
 const ALBUM_SEEN_KEY = 'album_seen';
 const BOX_KEY = 'keepsake_box';
 const BOX_SEEN_KEY = 'keepsake_box_seen';
+const CALENDAR_KEY = 'calendar';
+const CALENDAR_SEEN_KEY = 'calendar_seen';
 const LIST_KEY: Record<Person, string> = { reader: 'list_reader', admin: 'list_admin' };
 const LIST_SETTINGS_KEY = 'list_settings';
 const EVENT_KEY = 'event';
@@ -260,6 +268,21 @@ async function loadSongsPlayed(kv: KV) {
 
 async function loadAlbum(kv: KV): Promise<AlbumPhoto[]> {
   return parseAlbum(await kv.get(ALBUM_KEY));
+}
+
+async function loadCalendar(kv: KV): Promise<CalendarPlan> {
+  return parseCalendar(await kv.get(CALENDAR_KEY));
+}
+
+/** True while he has changed the plan since she last opened the calendar. */
+async function calendarIsNew(kv: KV, plan: CalendarPlan): Promise<boolean> {
+  return plan.stretches.length > 0 && (await kv.get(CALENDAR_SEEN_KEY)) !== plan.updated;
+}
+
+/** The wall calendar for the room, or null when it can't be read (it then stays off the wall). */
+async function wallCalendar(kv: KV, cfg: Config, now: Date, href: string) {
+  const plan = await tryLoad(() => loadCalendar(kv), 'calendar');
+  return plan ? { plan, today: noteDay(now, cfg), href, isNew: await calendarIsNew(kv, plan) } : null;
 }
 
 async function loadBox(kv: KV): Promise<BoxItem[]> {
@@ -617,6 +640,8 @@ async function keepsakesWaiting(kv: KV, cfg: Config): Promise<boolean> {
   if (k && (songsUnplayed(k.songs, k.songsPlayed).length || albumHasNew(k.album, k.albumSeen))) return true;
   const box = await loadBoxState(kv);
   if (box && boxUnseen(box.items, box.seen).length) return true;
+  const plan = await tryLoad(() => loadCalendar(kv), 'calendar');
+  if (plan && await calendarIsNew(kv, plan)) return true;
   const desk = await loadDesk(kv);
   return Boolean(desk && plansWaiting(desk.plans, desk.read));
 }
@@ -740,6 +765,7 @@ async function showReadingRoom(request: Request, kv: KV, cfg: Config, now: Date,
     unsent: url.searchParams.get('unsent') ?? undefined,
     plans: await loadDesk(kv),
     planBase: `${cfg.base}/reading-room/plans`,
+    calendar: await wallCalendar(kv, cfg, now, `${cfg.base}/reading-room/calendar`),
   }));
 }
 
@@ -1174,6 +1200,10 @@ interface ReadingRoomView {
   planError?: string;
   editingBox?: BoxItem;
   boxDraft?: BoxDraft;
+  editingStretch?: Stretch;
+  editingTravel?: TravelDay;
+  stretchDraft?: StretchDraft;
+  travelDraft?: TravelDraft;
   flash?: string;
   error?: string;
 }
@@ -1192,9 +1222,11 @@ async function renderReadingRoomAdmin(kv: KV, cfg: Config, session: string, view
   const plans = await tryLoad(() => loadPlans(kv), 'plans');
   const plansRead = await tryLoad(() => loadPlansRead(kv), 'plan reads');
   const box = await tryLoad(() => loadBox(kv), 'keepsake box');
+  const calendar = await tryLoad(() => loadCalendar(kv), 'calendar');
   const filmNotes = ((await tryLoad(() => loadNotes(kv), 'notes')) ?? []).filter((n) => n.video).map((n) => n.date).sort().reverse();
   const problems = [
     box ? '' : 'The keepsake box could not be read.',
+    calendar ? '' : 'The wall calendar could not be read.',
     plans ? '' : 'Our plans could not be read.',
     books ? '' : 'Books could not be read.', played ? '' : 'Play times could not be read.', replies ? '' : 'Replies could not be read.',
     songs ? '' : 'Songs could not be read.', songsPlayed ? '' : 'Song play times could not be read.', album ? '' : 'The album could not be read.',
@@ -1223,9 +1255,45 @@ async function renderReadingRoomAdmin(kv: KV, cfg: Config, session: string, view
       items: box, seen: (await tryLoad(() => loadBoxSeen(kv), 'keepsake box seen')) ?? [], filmNotes, editing: view.editingBox,
       draft: view.boxDraft ?? (view.editingBox ? { title: view.editingBox.title, line: view.editingBox.line, kind: view.editingBox.kind, noteDate: '' } : EMPTY_BOX_DRAFT),
     } } : {}),
+    ...(calendar ? { calendar: {
+      plan: calendar, editingStretch: view.editingStretch, editingTravel: view.editingTravel,
+      stretchDraft: view.stretchDraft ?? (view.editingStretch ? { kind: view.editingStretch.kind, start: view.editingStretch.start, end: view.editingStretch.end, label: view.editingStretch.label ?? '' } : { kind: 'sg', start: '', end: '', label: '' }),
+      travelDraft: view.travelDraft ?? (view.editingTravel ? { date: view.editingTravel.date, note: view.editingTravel.note } : { date: '', note: '' }),
+    } } : {}),
     flash: view.flash,
     error: [view.error ?? '', ...problems].filter(Boolean).join(' ') || undefined,
   }), status);
+}
+
+async function calendarAction(request: Request, kv: KV, cfg: Config, now: Date, action: 'stretch-save' | 'stretch-delete' | 'travel-save' | 'travel-delete'): Promise<Response> {
+  const home = `${cfg.base}/admin/reading-room`;
+  const session = await adminSession(request, cfg, now);
+  if (!session) return redirect(`${cfg.base}/admin`);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  // Throws on corrupt data before anything is written.
+  const plan = await loadCalendar(kv);
+  const id = field(form, 'id');
+  const save = async (next: CalendarPlan) => {
+    await kv.put(CALENDAR_KEY, JSON.stringify({ ...next, updated: now.toISOString() }));
+    return redirect(`${home}?msg=saved#calendar`);
+  };
+  if (action === 'stretch-delete') return plan.stretches.some((s) => s.id === id) ? save(removeStretch(plan, id)) : redirect(`${home}#calendar`);
+  if (action === 'travel-delete') return plan.travel.some((t) => t.id === id) ? save(removeTravel(plan, id)) : redirect(`${home}#calendar`);
+  if (action === 'stretch-save') {
+    const existing = plan.stretches.find((s) => s.id === id);
+    if (id && !existing) return notFound();
+    const draft = { kind: field(form, 'kind'), start: field(form, 'start'), end: field(form, 'end'), label: field(form, 'label') };
+    const checked = checkStretch(plan, { ...draft, id: existing?.id });
+    if (!checked.stretch) return renderReadingRoomAdmin(kv, cfg, session, { editingStretch: existing, stretchDraft: draft, error: checked.error }, 400);
+    return save(upsertStretch(plan, checked.stretch));
+  }
+  const existing = plan.travel.find((t) => t.id === id);
+  if (id && !existing) return notFound();
+  const draft = { date: field(form, 'date'), note: field(form, 'note') };
+  const checked = checkTravel(plan, { ...draft, id: existing?.id });
+  if (!checked.travel) return renderReadingRoomAdmin(kv, cfg, session, { editingTravel: existing, travelDraft: draft, error: checked.error }, 400);
+  return save(upsertTravel(plan, checked.travel));
 }
 
 async function showReadingRoomAdmin(request: Request, kv: KV, cfg: Config, now: Date, url: URL): Promise<Response> {
@@ -1241,10 +1309,15 @@ async function showReadingRoomAdmin(request: Request, kv: KV, cfg: Config, now: 
   const editingPhoto = photoId ? (await tryLoad(() => loadAlbum(kv), 'album'))?.find((x) => x.id === photoId) : undefined;
   const planId = url.searchParams.get('plan');
   const editingPlan = planId ? (await tryLoad(() => loadPlans(kv), 'plans'))?.find((x) => x.id === planId) : undefined;
+  const stretchId = url.searchParams.get('stretch');
+  const travelId = url.searchParams.get('travel');
+  const cal = stretchId || travelId ? await tryLoad(() => loadCalendar(kv), 'calendar') : null;
+  const editingStretch = stretchId ? cal?.stretches.find((s) => s.id === stretchId) : undefined;
+  const editingTravel = travelId ? cal?.travel.find((t) => t.id === travelId) : undefined;
   const boxId = url.searchParams.get('box');
   const editingBox = boxId ? (await tryLoad(() => loadBox(kv), 'keepsake box'))?.find((x) => x.id === boxId) : undefined;
   const msg = url.searchParams.get('msg') ?? '';
-  return renderReadingRoomAdmin(kv, cfg, session, { editing, editingSong, editingPhoto, editingPlan, editingBox, flash: Object.hasOwn(FLASH, msg) ? FLASH[msg] : undefined });
+  return renderReadingRoomAdmin(kv, cfg, session, { editing, editingSong, editingPhoto, editingPlan, editingBox, editingStretch, editingTravel, flash: Object.hasOwn(FLASH, msg) ? FLASH[msg] : undefined });
 }
 
 async function showReadingRoomPreview(request: Request, kv: KV, cfg: Config, now: Date, url: URL): Promise<Response> {
@@ -1262,7 +1335,34 @@ async function showReadingRoomPreview(request: Request, kv: KV, cfg: Config, now
     keepsakes: await previewKeepsakes(kv, cfg),
     plans: await loadDesk(kv),
     planBase: `${cfg.base}/admin/reading-room/plan`,
+    calendar: await wallCalendar(kv, cfg, now, `${cfg.base}/admin/reading-room/calendar`),
   }));
+}
+
+async function showCalendar(request: Request, kv: KV, cfg: Config, now: Date, url: URL, asAdmin: boolean): Promise<Response> {
+  const session = asAdmin ? await adminSession(request, cfg, now) : await readerSession(request, cfg, now);
+  if (!session) return html(asAdmin ? adminLoginPage({ action: `${cfg.base}/admin/login` }) : readerLoginPage({ action: `${cfg.base}/login` }));
+  const plan = await tryLoad(() => loadCalendar(kv), 'calendar');
+  if (!plan) return html(readingRoomErrorPage(), 500);
+  const today = noteDay(now, cfg);
+  const self = `${cfg.base}${asAdmin ? '/admin' : ''}/reading-room/calendar`;
+  return html(calendarPage({
+    plan, today, month: pickMonth(plan, today, url.searchParams.get('m')),
+    back: asAdmin ? `${cfg.base}/admin/reading-room/preview` : `${cfg.base}/reading-room`,
+    monthHref: (m) => `${self}?m=${m}`,
+    ...(asAdmin ? {} : { seenAction: `${cfg.base}/reading-room/calendar/seen`, csrf: await csrfToken(session, cfg.secret) }),
+  }));
+}
+
+async function handleCalendarSeen(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
+  const session = await readerSession(request, cfg, now);
+  if (!session) return redirect(cfg.base);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  const plan = await loadCalendar(kv);
+  // Only the version her page showed counts: a change saved since then keeps its dot.
+  if (field(form, 'updated') === plan.updated && (await kv.get(CALENDAR_SEEN_KEY)) !== plan.updated) await kv.put(CALENDAR_SEEN_KEY, plan.updated);
+  return field(form, 'quiet') === '1' ? quietDone() : redirect(`${cfg.base}/reading-room/calendar`);
 }
 
 /** The sideboard as admin's preview shows it: the box opens in the admin preview. */
@@ -2258,6 +2358,9 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/gift/clear': return await giftAdminAction(request, env, cfg, now, 'clear');
       case 'POST /admin/gift/archive': return await giftAdminAction(request, env, cfg, now, 'archive');
       case 'GET /reading-room': return await showReadingRoom(request, kv, cfg, now, url);
+      case 'GET /reading-room/calendar': return await showCalendar(request, kv, cfg, now, url, false);
+      case 'GET /admin/reading-room/calendar': return await showCalendar(request, kv, cfg, now, url, true);
+      case 'POST /reading-room/calendar/seen': return await handleCalendarSeen(request, kv, cfg, now);
       case 'POST /reading-room/song-played': return await handleSongPlayed(request, kv, cfg, now);
       case 'POST /reading-room/album-seen': return await handleAlbumSeen(request, kv, cfg, now);
       case 'POST /admin/reading-room/song/save': return await keepsakeAction(request, env, cfg, now, 'song-save');
@@ -2265,6 +2368,10 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/reading-room/photo/save': return await keepsakeAction(request, env, cfg, now, 'photo-save');
       case 'POST /admin/reading-room/photo/delete': return await keepsakeAction(request, env, cfg, now, 'photo-delete');
       case 'POST /admin/reading-room/photo/move': return await keepsakeAction(request, env, cfg, now, 'photo-move');
+      case 'POST /admin/reading-room/calendar/stretch/save': return await calendarAction(request, kv, cfg, now, 'stretch-save');
+      case 'POST /admin/reading-room/calendar/stretch/delete': return await calendarAction(request, kv, cfg, now, 'stretch-delete');
+      case 'POST /admin/reading-room/calendar/travel/save': return await calendarAction(request, kv, cfg, now, 'travel-save');
+      case 'POST /admin/reading-room/calendar/travel/delete': return await calendarAction(request, kv, cfg, now, 'travel-delete');
       case 'POST /admin/reading-room/box/save': return await boxAction(request, env, cfg, now, 'save');
       case 'POST /admin/reading-room/box/delete': return await boxAction(request, env, cfg, now, 'delete');
       case 'POST /admin/reading-room/box/move': return await boxAction(request, env, cfg, now, 'move');
