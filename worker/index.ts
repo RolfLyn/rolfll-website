@@ -9,7 +9,9 @@ import {
   readCookie, sessionCookie, isLockedOut, recordFailure, clientKey, type Role,
   createDoor, verifyDoor, doorCookie, closedDoorCookie,
 } from './auth';
-import { checkFile, newKey, serveMedia, type MediaKind } from './media';
+import { checkFile, newKey, serveMedia, servePage, type MediaKind } from './media';
+import { parseBox, parseBoxSeen, boxKeys, boxUnseen, markSeen as markBoxSeen, type BoxItem } from './keepsake-box';
+import { boxPage, boxItemPage } from './keepsake-box-views';
 import { gameToDraft, parseGameForm, type GameDraft } from './game';
 import { parseMeetings, upsertMeeting, removeMeeting, parseMeetingForm, skyFor, type MeetingDraft } from './meetings';
 import { parseReplies, parseReplyForm, setReply, moveReply, dropReply, type Reply } from './replies';
@@ -78,6 +80,8 @@ const SONGS_KEY = 'records';
 const SONGS_PLAYED_KEY = 'records_played';
 const ALBUM_KEY = 'album';
 const ALBUM_SEEN_KEY = 'album_seen';
+const BOX_KEY = 'keepsake_box';
+const BOX_SEEN_KEY = 'keepsake_box_seen';
 const LIST_KEY: Record<Person, string> = { reader: 'list_reader', admin: 'list_admin' };
 const LIST_SETTINGS_KEY = 'list_settings';
 const EVENT_KEY = 'event';
@@ -105,6 +109,7 @@ const HOME_GROUP_ROUTE = /^\/home\/(houses|rooms|gardens|furniture)$/;
 const UUID_PART = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PLAN_ROUTE = new RegExp(`^(/admin)?/reading-room/plans?/(${UUID_PART})$`);
 const PICKS_ROUTE = new RegExp(`^/reading-room/plans/(${UUID_PART})/picks$`);
+const BOX_ROUTE = new RegExp(`^(/admin)?/reading-room/box(?:/(${UUID_PART})(/page)?)?$`);
 const FLASH: Record<string, string> = {
   'photos-added': 'Photos added.', 'photo-removed': 'Photo removed.', cleared: 'Her picks are cleared.',
   saved: 'Saved.', deleted: 'Deleted.', 'gift-cleared': 'Her side of the gift is cleared.', 'gift-archived': 'The gift is archived. It is kept, and hidden from her.', 'gift-shown': 'The gift shows for her again.', booked: 'Marked booked.', unbooked: 'Booking undone. She can pick a day again.', 'meeting-saved': 'Meeting saved.', 'zone-saved': 'Her time is saved.', 'meeting-removed': 'Meeting removed.',
@@ -254,13 +259,29 @@ async function loadAlbum(kv: KV): Promise<AlbumPhoto[]> {
   return parseAlbum(await kv.get(ALBUM_KEY));
 }
 
+async function loadBox(kv: KV): Promise<BoxItem[]> {
+  return parseBox(await kv.get(BOX_KEY));
+}
+
+async function loadBoxSeen(kv: KV) {
+  return parseBoxSeen(await kv.get(BOX_SEEN_KEY));
+}
+
+/** The box and what she has opened, or null when the box can't be read (it then stays off the sideboard). */
+async function loadBoxState(kv: KV) {
+  const items = await tryLoad(() => loadBox(kv), 'keepsake box');
+  return items ? { items, seen: (await tryLoad(() => loadBoxSeen(kv), 'keepsake box seen')) ?? [] } : null;
+}
+
 // The sideboard's songs and album for her page; null when either can't be read, so only the sideboard is missing.
 async function loadKeepsakes(kv: KV, cfg: Config): Promise<Keepsakes | null> {
   const songs = await tryLoad(() => loadSongs(kv), 'songs');
   const album = await tryLoad(() => loadAlbum(kv), 'album');
   if (!songs || !album) return null;
+  const box = await loadBoxState(kv);
   return {
     songs, album,
+    ...(box ? { box: { ...box, href: `${cfg.base}/reading-room/box` } } : {}),
     songsPlayed: (await tryLoad(() => loadSongsPlayed(kv), 'song play times')) ?? [],
     albumSeen: parseSeen(await kv.get(ALBUM_SEEN_KEY)),
     songPlayAction: `${cfg.base}/reading-room/song-played`,
@@ -387,7 +408,8 @@ async function keysInUse(kv: KV, notes: Note[], entries?: Entry[], books?: Book[
   const giftPhotos = (await tryLoad(() => loadGiftPhotos(kv), 'gift photos')) ?? [];
   const home = await tryLoad(() => loadHome(kv), 'home');
   const rounds = (await tryLoad(() => loadHomeRounds(kv), 'home rounds')) ?? [];
-  return [...giftPhotos.map((p) => p.key), ...(home?.pictures.map((p) => p.file) ?? []),
+  const box = (await tryLoad(() => loadBox(kv), 'keepsake box')) ?? [];
+  return [...boxKeys(box),...giftPhotos.map((p) => p.key), ...(home?.pictures.map((p) => p.file) ?? []),
     ...rounds.flatMap((r) => r.pictures.map((p) => p.file)),
     ...notes.flatMap(attachmentKeys), ...entryKeys(others), ...bookKeys(shelf), ...photos.map((p) => p.key),
     ...songKeys(songs), ...albumKeys(album),
@@ -590,6 +612,8 @@ async function handleEventSave(request: Request, kv: KV, cfg: Config, now: Date)
 async function keepsakesWaiting(kv: KV, cfg: Config): Promise<boolean> {
   const k = await loadKeepsakes(kv, cfg);
   if (k && (songsUnplayed(k.songs, k.songsPlayed).length || albumHasNew(k.album, k.albumSeen))) return true;
+  const box = await loadBoxState(kv);
+  if (box && boxUnseen(box.items, box.seen).length) return true;
   const desk = await loadDesk(kv);
   return Boolean(desk && plansWaiting(desk.plans, desk.read));
 }
@@ -794,6 +818,44 @@ async function handleSongPlayed(request: Request, kv: KV, cfg: Config, now: Date
   return field(form, 'quiet') === '1' ? quietDone() : redirect(`${cfg.base}/reading-room?open=records`);
 }
 
+// The keepsake box: the open box, a keepsake full screen, and a page's sandboxed file. Admin sees the same as a preview.
+async function showBox(request: Request, env: Env, cfg: Config, now: Date, id: string | undefined, file: boolean, asAdmin: boolean): Promise<Response> {
+  const session = asAdmin ? await adminSession(request, cfg, now) : await readerSession(request, cfg, now);
+  if (!session) {
+    if (file) return notFound();
+    return html(asAdmin ? adminLoginPage({ action: `${cfg.base}/admin/login` }) : readerLoginPage({ action: `${cfg.base}/login` }));
+  }
+  const items = await tryLoad(() => loadBox(env.NOTES), 'keepsake box');
+  if (!items) return html(readingRoomErrorPage(), 500);
+  const boxBase = `${cfg.base}${asAdmin ? '/admin' : ''}/reading-room/box`;
+  if (!id) {
+    return html(boxPage({
+      items, seen: (await tryLoad(() => loadBoxSeen(env.NOTES), 'keepsake box seen')) ?? [],
+      back: asAdmin ? `${cfg.base}/admin/reading-room/preview` : `${cfg.base}/reading-room`, itemBase: boxBase,
+    }));
+  }
+  const item = items.find((i) => i.id === id);
+  if (!item) return notFound();
+  if (file) return item.page ? (await servePage(env.MEDIA, item.page.key)) ?? notFound() : notFound();
+  return html(boxItemPage({
+    item, back: boxBase, pageSrc: `${boxBase}/${item.id}/page`, mediaBase: `${cfg.base}${asAdmin ? '/admin' : ''}/media`,
+    ...(asAdmin ? {} : { seenAction: `${cfg.base}/reading-room/box/seen`, csrf: await csrfToken(session, cfg.secret) }),
+  }));
+}
+
+async function handleBoxSeen(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
+  const session = await readerSession(request, cfg, now);
+  if (!session) return redirect(cfg.base);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  const id = field(form, 'id');
+  if (!(await loadBox(kv)).some((x) => x.id === id)) return notFound();
+  const seen = await loadBoxSeen(kv);
+  const next = markBoxSeen(seen, id, now.toISOString());
+  if (next !== seen) await kv.put(BOX_SEEN_KEY, JSON.stringify(next));
+  return field(form, 'quiet') === '1' ? quietDone() : redirect(`${cfg.base}/reading-room/box`);
+}
+
 async function handleAlbumSeen(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
   const session = await readerSession(request, cfg, now);
   if (!session) return redirect(cfg.base);
@@ -902,7 +964,8 @@ async function showMedia(
     return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   }
   const keepsake = (await tryLoad(() => loadSongs(env.NOTES), 'songs'))?.some((x) => x.audio.key === key) ||
-    (await tryLoad(() => loadAlbum(env.NOTES), 'album'))?.some((x) => x.photo.key === key);
+    (await tryLoad(() => loadAlbum(env.NOTES), 'album'))?.some((x) => x.photo.key === key) ||
+    (await tryLoad(() => loadBox(env.NOTES), 'keepsake box'))?.some((x) => x.film && (x.film.key === key || x.film.poster === key));
   if (keepsake) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   const book = (await tryLoad(() => loadBooks(env.NOTES), 'books'))?.find((b) => b.audio.key === key);
   if (book) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
@@ -2053,6 +2116,9 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
     if (homeRound && method === 'GET') return await showHomeOldRound(request, kv, cfg, now, Number(homeRound[1]));
     const homeGroup = HOME_GROUP_ROUTE.exec(sub);
     if (homeGroup && method === 'GET') return await showHomeGroup(request, kv, cfg, now, url, homeGroup[1] as HomeGroup);
+    const boxPath = BOX_ROUTE.exec(sub);
+    if (boxPath && method === 'GET') return await showBox(request, env, cfg, now, boxPath[2], Boolean(boxPath[3]), Boolean(boxPath[1]));
+    if (sub === '/reading-room/box/seen' && method === 'POST') return await handleBoxSeen(request, kv, cfg, now);
     const media = MEDIA_ROUTE.exec(sub);
     if (media && method === 'GET') return await showMedia(request, env, cfg, now, media[2], media[1] === '/admin');
     switch (`${method} ${sub}`) {

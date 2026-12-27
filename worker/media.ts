@@ -105,3 +105,19 @@ export async function serveMedia(
     headers: { ...headers, 'Content-Range': `bytes ${range.offset}-${last}/${head.size}` },
   });
 }
+
+/** A keepsake page: served whole, in an opaque sandboxed origin so its scripts can never reach the site. */
+export async function servePage(bucket: R2, key: string): Promise<Response | null> {
+  const object = await bucket.get(key);
+  if (!object) return null;
+  return new Response(object.body, {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': 'sandbox allow-scripts',
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex, nofollow',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
