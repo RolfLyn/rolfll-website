@@ -33,9 +33,9 @@ async function setup() {
     { date: '2026-09-30', text: 'with a film', video: { key: FILM_KEY, type: 'video/mp4', poster: POSTER } },
   ]));
   kv.data.set('keepsake_box', JSON.stringify([page, film]));
-  await media.put(PAGE_KEY, new TextEncoder().encode(PAGE_HTML), { httpMetadata: { contentType: 'text/html' } });
-  await media.put(FILM_KEY, new Uint8Array(20).fill(1), { httpMetadata: { contentType: 'video/mp4' } });
-  await media.put(POSTER, new Uint8Array(5).fill(2), { httpMetadata: { contentType: 'image/jpeg' } });
+  await media.put(PAGE_KEY, new TextEncoder().encode(PAGE_HTML).buffer as ArrayBuffer, { httpMetadata: { contentType: 'text/html' } });
+  await media.put(FILM_KEY, new Uint8Array(20).fill(1).buffer, { httpMetadata: { contentType: 'video/mp4' } });
+  await media.put(POSTER, new Uint8Array(5).fill(2).buffer, { httpMetadata: { contentType: 'image/jpeg' } });
   const login = async (role: 'reader' | 'admin') => {
     const res = await handleRequest(post(role === 'reader' ? '/for-you/login' : '/for-you/admin/login', { password: `${role}-pw` }), env, NOW);
     return res.headers.get('Set-Cookie')!.split(';')[0];
@@ -145,5 +145,117 @@ describe('files shared between a note and the box', () => {
     const trash = JSON.parse(kv.data.get('trash') ?? '[]').map((t: { key: string }) => t.key);
     expect(trash).not.toContain(FILM_KEY);
     expect(trash).not.toContain(POSTER);
+  });
+});
+
+describe('the keepsake box in admin', () => {
+  async function admin() {
+    const ctx = await setup();
+    const cookie = await ctx.login('admin');
+    const csrf = (await (await handleRequest(get('/for-you/admin', cookie), ctx.env, NOW)).text()).match(/name="csrf" value="([^"]+)"/)![1];
+    const send = (path: string, fields: Record<string, string | File>) => {
+      const body = new FormData();
+      for (const [k, v] of Object.entries({ csrf, ...fields })) body.append(k, v);
+      return handleRequest(new Request(`https://rolfll.com/for-you/admin/reading-room/box${path}`, { method: 'POST', body, headers: { Cookie: cookie, ...IP } }), ctx.env, NOW);
+    };
+    const box = () => JSON.parse(ctx.kv.data.get('keepsake_box') ?? '[]');
+    const trash = () => JSON.parse(ctx.kv.data.get('trash') ?? '[]').map((t: { key: string }) => t.key);
+    const adminPage = async () => (await handleRequest(get('/for-you/admin/reading-room', cookie), ctx.env, NOW)).text();
+    return { ...ctx, cookie, send, box, trash, adminPage };
+  }
+  const htmlFile = (name = 'card.html') => new File(['<!doctype html><p>hi</p>'], name, { type: 'application/octet-stream' });
+
+  it('adds a page with its file', async () => {
+    const { send, box, media } = await admin();
+    const res = await send('/save', { kind: 'page', title: 'New page', line: 'a line', file: htmlFile() });
+    expect(res.status).toBe(303);
+    const added = box()[2];
+    expect(added).toMatchObject({ kind: 'page', title: 'New page', line: 'a line' });
+    expect(media.objects.get(added.page.key)?.contentType).toBe('text/html');
+  });
+
+  it('adds a film by pointing at a note that has one, copying nothing', async () => {
+    const { send, box, media } = await admin();
+    const before = media.objects.size;
+    await send('/save', { kind: 'film', title: 'Same film', noteDate: '2026-09-30' });
+    expect(box()[2].film).toEqual({ key: FILM_KEY, type: 'video/mp4', poster: POSTER });
+    expect(media.objects.size).toBe(before);
+  });
+
+  it('adds an uploaded film with a still', async () => {
+    const { send, box } = await admin();
+    await send('/save', { kind: 'film', title: 'Uploaded', film: new File([new Uint8Array(8)], 'f.mp4', { type: 'video/mp4' }), poster: new File([new Uint8Array(8)], 's.jpg', { type: 'image/jpeg' }) });
+    const f = box()[2].film;
+    expect(f.key).toMatch(/\.mp4$/);
+    expect(f.poster).toMatch(/\.jpg$/);
+  });
+
+  it('keeps what was typed and explains a missing file', async () => {
+    const { send, box } = await admin();
+    const noPage = await send('/save', { kind: 'page', title: 'Typed title' });
+    expect(noPage.status).toBe(400);
+    const html = await noPage.text();
+    expect(html).toContain('value="Typed title"');
+    expect(html).toContain('A new page needs its HTML file.');
+    const noFilm = await send('/save', { kind: 'film', title: 'x' });
+    expect(await noFilm.text()).toContain('A film needs a note with a film, or a film file.');
+    expect(box()).toHaveLength(2);
+  });
+
+  it('replaces a page and sends the old file to the trash', async () => {
+    const { send, box, trash } = await admin();
+    await send('/save', { id: A, kind: 'page', title: 'Renamed', file: htmlFile() });
+    expect(box()[0].title).toBe('Renamed');
+    expect(box()[0].page.key).not.toBe(PAGE_KEY);
+    expect(trash()).toContain(PAGE_KEY);
+  });
+
+  it('deletes an item with its seen row, keeping a film a note still uses', async () => {
+    const { send, box, trash, kv } = await admin();
+    kv.data.set('keepsake_box_seen', JSON.stringify([{ id: A, at: NOW.toISOString() }, { id: B, at: NOW.toISOString() }]));
+    await send('/delete', { id: A });
+    await send('/delete', { id: B });
+    expect(box()).toEqual([]);
+    expect(JSON.parse(kv.data.get('keepsake_box_seen')!)).toEqual([]);
+    expect(trash()).toContain(PAGE_KEY);
+    expect(trash()).not.toContain(FILM_KEY);
+  });
+
+  it('moves items up and down', async () => {
+    const { send, box } = await admin();
+    await send('/move', { id: B, by: '-1' });
+    expect(box().map((i: { id: string }) => i.id)).toEqual([B, A]);
+  });
+
+  it('lists the box with when she opened each item and offers notes with films', async () => {
+    const { kv, adminPage } = await admin();
+    kv.data.set('keepsake_box_seen', JSON.stringify([{ id: A, at: '2026-09-15T21:10:00.000Z' }]));
+    const html = await adminPage();
+    expect(html).toContain('id="box"');
+    expect(html).toMatch(/Opened [^<]*Sep/);
+    expect(html).toContain('Not opened yet');
+    expect(html).toContain('<option value="2026-09-30">');
+    expect(html).not.toContain('<option value="2026-10-01">');
+  });
+
+  it('refuses to save over a box it cannot read', async () => {
+    const { send, kv, adminPage } = await admin();
+    kv.data.set('keepsake_box', '{broken');
+    expect(await adminPage()).toContain('The keepsake box could not be read.');
+    const res = await send('/save', { kind: 'page', title: 'x', file: htmlFile() });
+    expect(res.status).not.toBe(303);
+    expect(kv.data.get('keepsake_box')).toBe('{broken');
+  });
+
+  it('previews the box and its items without recording anything', async () => {
+    const { env, cookie, kv } = await admin();
+    const room = await (await handleRequest(get('/for-you/admin/reading-room/preview', cookie), env, NOW)).text();
+    expect(room).toContain('href="/for-you/admin/reading-room/box"');
+    const item = await (await handleRequest(get(`/for-you/admin/reading-room/box/${A}`, cookie), env, NOW)).text();
+    expect(item).toContain(`<iframe src="/for-you/admin/reading-room/box/${A}/page"`);
+    expect(item).not.toContain('data-seen');
+    const file = await handleRequest(get(`/for-you/admin/reading-room/box/${A}/page`, cookie), env, NOW);
+    expect(file.headers.get('Content-Security-Policy')).toBe('sandbox allow-scripts');
+    expect(kv.data.get('keepsake_box_seen')).toBeUndefined();
   });
 });

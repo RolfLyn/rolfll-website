@@ -10,7 +10,10 @@ import {
   createDoor, verifyDoor, doorCookie, closedDoorCookie,
 } from './auth';
 import { checkFile, newKey, serveMedia, servePage, type MediaKind } from './media';
-import { parseBox, parseBoxSeen, boxKeys, boxUnseen, markSeen as markBoxSeen, type BoxItem } from './keepsake-box';
+import {
+  parseBox, parseBoxSeen, boxKeys, boxUnseen, markSeen as markBoxSeen, upsertBoxItem, removeBoxItem, moveBoxItem, dropSeen as dropBoxSeen,
+  parseBoxForm, type BoxItem, type BoxDraft,
+} from './keepsake-box';
 import { boxPage, boxItemPage } from './keepsake-box-views';
 import { gameToDraft, parseGameForm, type GameDraft } from './game';
 import { parseMeetings, upsertMeeting, removeMeeting, parseMeetingForm, skyFor, type MeetingDraft } from './meetings';
@@ -1167,9 +1170,15 @@ interface ReadingRoomView {
   editingPlan?: Plan;
   planDraft?: PlanDraft;
   planError?: string;
+  editingBox?: BoxItem;
+  boxDraft?: BoxDraft;
   flash?: string;
   error?: string;
 }
+
+const BOX_PAGE_NEEDED = 'A new page needs its HTML file.';
+const BOX_FILM_NEEDED = 'A film needs a note with a film, or a film file.';
+const EMPTY_BOX_DRAFT: BoxDraft = { title: '', line: '', kind: 'page', noteDate: '' };
 
 async function renderReadingRoomAdmin(kv: KV, cfg: Config, session: string, view: ReadingRoomView, status = 200): Promise<Response> {
   const books = await tryLoad(() => loadBooks(kv), 'books');
@@ -1180,7 +1189,10 @@ async function renderReadingRoomAdmin(kv: KV, cfg: Config, session: string, view
   const album = await tryLoad(() => loadAlbum(kv), 'album');
   const plans = await tryLoad(() => loadPlans(kv), 'plans');
   const plansRead = await tryLoad(() => loadPlansRead(kv), 'plan reads');
+  const box = await tryLoad(() => loadBox(kv), 'keepsake box');
+  const filmNotes = ((await tryLoad(() => loadNotes(kv), 'notes')) ?? []).filter((n) => n.video).map((n) => n.date).sort().reverse();
   const problems = [
+    box ? '' : 'The keepsake box could not be read.',
     plans ? '' : 'Our plans could not be read.',
     books ? '' : 'Books could not be read.', played ? '' : 'Play times could not be read.', replies ? '' : 'Replies could not be read.',
     songs ? '' : 'Songs could not be read.', songsPlayed ? '' : 'Song play times could not be read.', album ? '' : 'The album could not be read.',
@@ -1205,6 +1217,10 @@ async function renderReadingRoomAdmin(kv: KV, cfg: Config, session: string, view
       picks: (await tryLoad(() => loadPlanPicks(kv), 'plan picks')) ?? [],
       draft: view.planDraft ?? (view.editingPlan ? { title: view.editingPlan.title, line: view.editingPlan.line, ready: view.editingPlan.ready } : { title: '', line: '', ready: false }),
     },
+    ...(box ? { box: {
+      items: box, seen: (await tryLoad(() => loadBoxSeen(kv), 'keepsake box seen')) ?? [], filmNotes, editing: view.editingBox,
+      draft: view.boxDraft ?? (view.editingBox ? { title: view.editingBox.title, line: view.editingBox.line, kind: view.editingBox.kind, noteDate: '' } : EMPTY_BOX_DRAFT),
+    } } : {}),
     flash: view.flash,
     error: [view.error ?? '', ...problems].filter(Boolean).join(' ') || undefined,
   }), status);
@@ -1223,8 +1239,10 @@ async function showReadingRoomAdmin(request: Request, kv: KV, cfg: Config, now: 
   const editingPhoto = photoId ? (await tryLoad(() => loadAlbum(kv), 'album'))?.find((x) => x.id === photoId) : undefined;
   const planId = url.searchParams.get('plan');
   const editingPlan = planId ? (await tryLoad(() => loadPlans(kv), 'plans'))?.find((x) => x.id === planId) : undefined;
+  const boxId = url.searchParams.get('box');
+  const editingBox = boxId ? (await tryLoad(() => loadBox(kv), 'keepsake box'))?.find((x) => x.id === boxId) : undefined;
   const msg = url.searchParams.get('msg') ?? '';
-  return renderReadingRoomAdmin(kv, cfg, session, { editing, editingSong, editingPhoto, editingPlan, flash: Object.hasOwn(FLASH, msg) ? FLASH[msg] : undefined });
+  return renderReadingRoomAdmin(kv, cfg, session, { editing, editingSong, editingPhoto, editingPlan, editingBox, flash: Object.hasOwn(FLASH, msg) ? FLASH[msg] : undefined });
 }
 
 async function showReadingRoomPreview(request: Request, kv: KV, cfg: Config, now: Date, url: URL): Promise<Response> {
@@ -1239,10 +1257,79 @@ async function showReadingRoomPreview(request: Request, kv: KV, cfg: Config, now
     mediaBase: `${cfg.base}/admin/media`,
     open: url.searchParams.get('open') ?? undefined,
     preview: `${cfg.base}/admin/reading-room/preview`,
-    keepsakes: await loadKeepsakes(kv, cfg),
+    keepsakes: await previewKeepsakes(kv, cfg),
     plans: await loadDesk(kv),
     planBase: `${cfg.base}/admin/reading-room/plan`,
   }));
+}
+
+/** The sideboard as admin's preview shows it: the box opens in the admin preview. */
+async function previewKeepsakes(kv: KV, cfg: Config): Promise<Keepsakes | null> {
+  const k = await loadKeepsakes(kv, cfg);
+  return k && k.box ? { ...k, box: { ...k.box, href: `${cfg.base}/admin/reading-room/box` } } : k;
+}
+
+async function boxAction(request: Request, env: Env, cfg: Config, now: Date, action: 'save' | 'delete' | 'move'): Promise<Response> {
+  const home = `${cfg.base}/admin/reading-room`;
+  const session = await adminSession(request, cfg, now);
+  if (!session) return redirect(`${cfg.base}/admin`);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  const kv = env.NOTES;
+  // These loads throw on corrupt data, before anything is written or uploaded.
+  const notes = await loadNotes(kv);
+  const items = await loadBox(kv);
+  const id = field(form, 'id');
+  const existing = items.find((x) => x.id === id);
+  if (action === 'move') {
+    const by = field(form, 'by');
+    if (existing && (by === '1' || by === '-1')) await kv.put(BOX_KEY, JSON.stringify(moveBoxItem(items, id, by === '1' ? 1 : -1)));
+    return redirect(`${home}#box`);
+  }
+  if (action === 'delete') {
+    if (!existing) return redirect(`${home}?msg=deleted#box`);
+    await kv.put(BOX_KEY, JSON.stringify(removeBoxItem(items, id)));
+    await retireOrphans(env, boxKeys([existing]), await keysInUse(kv, notes), now);
+    await updateStored(kv, BOX_SEEN_KEY, parseBoxSeen, (s) => dropBoxSeen(s, id));
+    return redirect(`${home}?msg=deleted#box`);
+  }
+  if (id && !existing) return notFound();
+  const parsed = parseBoxForm((name) => field(form, name));
+  const kind = existing?.kind ?? parsed.draft.kind;
+  const again = (error: string) => renderReadingRoomAdmin(kv, cfg, session, { editingBox: existing, boxDraft: { ...parsed.draft, kind }, error }, 400);
+  if (parsed.error) return again(parsed.error);
+  const base = { id: existing?.id ?? crypto.randomUUID(), title: parsed.draft.title, line: parsed.draft.line, created: existing?.created ?? now.toISOString() };
+  let item: BoxItem;
+  if (kind === 'page') {
+    const file = uploadedFile(form, 'file');
+    const check = file ? checkFile('page', file) : null;
+    if (check && !check.ok) return again(check.error);
+    const page = await storeUpload(env.MEDIA, 'page', file, check?.ok ? check.type : undefined, existing?.page);
+    if (!page) return again(BOX_PAGE_NEEDED);
+    item = { ...base, kind, page };
+  } else {
+    const filmFile = uploadedFile(form, 'film');
+    const posterFile = uploadedFile(form, 'poster');
+    const filmCheck = filmFile ? checkFile('film', filmFile) : null;
+    const posterCheck = posterFile ? checkFile('photo', posterFile) : null;
+    const errors = [filmCheck && !filmCheck.ok ? filmCheck.error : '', posterCheck && !posterCheck.ok ? posterCheck.error : ''].filter(Boolean);
+    if (errors.length) return again(errors.join(' '));
+    const fromNote = parsed.draft.noteDate ? notes.find((n) => n.date === parsed.draft.noteDate)?.video : undefined;
+    let film = fromNote ? { ...fromNote } : existing?.film;
+    if (filmFile && filmCheck?.ok) {
+      const stored = await storeUpload(env.MEDIA, 'film', filmFile, filmCheck.type, undefined);
+      film = stored ? { ...stored } : film;
+    }
+    if (!film) return again(BOX_FILM_NEEDED);
+    if (posterFile && posterCheck?.ok) {
+      const still = await storeUpload(env.MEDIA, 'photo', posterFile, posterCheck.type, undefined);
+      if (still) film = { ...film, poster: still.key };
+    }
+    item = { ...base, kind, film };
+  }
+  await kv.put(BOX_KEY, JSON.stringify(upsertBoxItem(items, item)));
+  await retireOrphans(env, boxKeys(items), await keysInUse(kv, notes), now);
+  return redirect(`${home}?msg=saved#box`);
 }
 
 async function renderEventAdmin(
@@ -2176,6 +2263,9 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/reading-room/photo/save': return await keepsakeAction(request, env, cfg, now, 'photo-save');
       case 'POST /admin/reading-room/photo/delete': return await keepsakeAction(request, env, cfg, now, 'photo-delete');
       case 'POST /admin/reading-room/photo/move': return await keepsakeAction(request, env, cfg, now, 'photo-move');
+      case 'POST /admin/reading-room/box/save': return await boxAction(request, env, cfg, now, 'save');
+      case 'POST /admin/reading-room/box/delete': return await boxAction(request, env, cfg, now, 'delete');
+      case 'POST /admin/reading-room/box/move': return await boxAction(request, env, cfg, now, 'move');
       case 'POST /reading-room/played': return await handlePlayed(request, kv, cfg, now);
       case 'POST /reading-room/reply': return await handleBookReply(request, kv, cfg, now);
       case 'GET /admin/reading-room': return await showReadingRoomAdmin(request, kv, cfg, now, url);

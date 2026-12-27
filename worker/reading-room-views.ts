@@ -8,6 +8,7 @@ import {
 import { BOOK_LIMITS, spineLook, type Book, type BookDraft, type Played } from './books';
 import type { EntryReply } from './after-dark';
 import { sideboard, keepsakesAdmin } from './keepsake-views';
+import { boxAdmin } from './keepsake-box-views';
 import type { BoxItem, BoxSeen } from './keepsake-box';
 import type { Song, AlbumPhoto } from './keepsakes';
 
@@ -260,6 +261,8 @@ export interface ReadingRoomAdminData {
   /** The songs and album sections; left out when they could not be read. */
   keepsakes?: Omit<Parameters<typeof keepsakesAdmin>[0], 'base' | 'csrf'>;
   plans?: Omit<Parameters<typeof plansAdmin>[0], 'base' | 'csrf'>;
+  /** The keepsake box section; left out when it could not be read. */
+  box?: Omit<Parameters<typeof boxAdmin>[0], 'base' | 'csrf'>;
 }
 
 export function readingRoomAdminPage(d: ReadingRoomAdminData): string {
@@ -302,5 +305,6 @@ ${errorLine(d.error)}
 <h2>The shelf</h2>
 <ul>${rows || '<li>No books yet.</li>'}</ul>
 ${d.keepsakes ? keepsakesAdmin({ base: d.base, csrf: d.csrf, ...d.keepsakes }) : ''}
+${d.box ? boxAdmin({ base: d.base, csrf: d.csrf, ...d.box }) : ''}
 ${d.plans ? plansAdmin({ base: d.base, csrf: d.csrf, ...d.plans }) : ''}`);
 }

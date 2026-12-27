@@ -1,6 +1,7 @@
 import { escapeHtml } from './html';
-import { shell, READER_FONTS } from './views';
-import { boxUnseen, type BoxItem, type BoxSeen } from './keepsake-box';
+import { shell, READER_FONTS, formatStamp } from './views';
+import { boxUnseen, type BoxItem, type BoxSeen, type BoxDraft, type BoxKind } from './keepsake-box';
+import { KEEPSAKE_LIMITS } from './keepsakes';
 
 // The keepsake box: its place on the sideboard, the open box, and each keepsake full screen.
 
@@ -82,4 +83,54 @@ export function boxItemPage({ item, back, pageSrc, mediaBase, seenAction, csrf }
     : `<iframe src="${escapeHtml(pageSrc)}" title="${escapeHtml(item.title)}"></iframe>`;
   return shell(item.title, ITEM_STYLE, `<div class="bar"${recording}><a href="${escapeHtml(back)}">Back to the box</a><span>${escapeHtml(item.title)}</span></div>
 ${content}${recording ? `\n${SEEN_SCRIPT}` : ''}`, READER_FONTS);
+}
+
+/** His section in the reading room admin: add a page or a film, and the list with up, down, edit and delete. */
+export function boxAdmin(d: {
+  base: string; csrf: string; items: BoxItem[]; seen: BoxSeen[];
+  /** Dates of notes that have a film, newest first. */
+  filmNotes: string[];
+  draft: BoxDraft; editing?: BoxItem;
+}): string {
+  const csrf = `<input type="hidden" name="csrf" value="${escapeHtml(d.csrf)}">`;
+  const at = (path: string) => escapeHtml(`${d.base}/admin/reading-room${path}`);
+  const hidden = (name: string, value: string) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+  const rows = d.items.map((i, n) => {
+    const when = d.seen.find((s) => s.id === i.id)?.at;
+    return `<li>
+  <div class="meta">
+    <span>${i.kind === 'film' ? 'Film' : 'Page'} · ${when ? `Opened ${escapeHtml(formatStamp(when))}` : 'Not opened yet'}</span>
+    <span class="actions">
+      <a href="${at(`/box/${i.id}`)}">Preview</a>
+      <a href="${at(`?box=${i.id}#box`)}">Edit</a>
+      ${n > 0 ? `<form method="post" action="${at('/box/move')}">${csrf}${hidden('id', i.id)}${hidden('by', '-1')}<button type="submit">Up</button></form>` : ''}
+      ${n < d.items.length - 1 ? `<form method="post" action="${at('/box/move')}">${csrf}${hidden('id', i.id)}${hidden('by', '1')}<button type="submit">Down</button></form>` : ''}
+      <form method="post" action="${at('/box/delete')}" onsubmit="return confirm('Delete this keepsake?')">${csrf}${hidden('id', i.id)}<button type="submit">Delete</button></form>
+    </span>
+  </div>
+  <p class="text"><strong>${escapeHtml(i.title)}</strong>${i.line ? ` · ${escapeHtml(i.line)}` : ''}</p>
+</li>`;
+  }).join('\n');
+  const e = d.editing;
+  const kind = e?.kind ?? d.draft.kind;
+  const checked = (k: BoxKind) => (kind === k ? ' checked' : '');
+  const options = d.filmNotes.map((date) => `<option value="${escapeHtml(date)}"${d.draft.noteDate === date ? ' selected' : ''}>${escapeHtml(date)}</option>`).join('');
+  return `
+<h2 id="box">${e ? 'Edit keepsake' : 'Add to the keepsake box'}</h2>
+<p><a href="${at('/box')}">Preview the box</a></p>
+<form class="write" method="post" enctype="multipart/form-data" action="${at('/box/save')}">
+  ${csrf}
+  ${e ? hidden('id', e.id) + hidden('kind', e.kind) : `<p><label><input type="radio" name="kind" value="page"${checked('page')}> A page</label> <label><input type="radio" name="kind" value="film"${checked('film')}> A film</label></p>`}
+  <input name="title" maxlength="${KEEPSAKE_LIMITS.title}" required placeholder="Title" value="${escapeHtml(d.draft.title)}">
+  <input name="line" maxlength="${KEEPSAKE_LIMITS.line}" placeholder="A line from you (optional)" value="${escapeHtml(d.draft.line)}">
+  ${kind === 'page' || !e ? `<label class="file">Page (HTML)<input type="file" name="file" accept=".html,.htm,text/html"></label>
+  <p class="hint">A whole page, shown as it is. Up to 5 MB.${e ? ' Leave empty to keep the current page.' : ''}</p>` : ''}
+  ${kind === 'film' || !e ? `<label>Film from a note <select name="noteDate"><option value="">None</option>${options}</select></label>
+  <label class="file">Or upload a film<input type="file" name="film" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
+  <label class="file">Still before it plays (optional)<input type="file" name="poster" accept="image/*"></label>
+  <p class="hint">MP4 or MOV, up to 100 MB.${e ? ' Leave everything empty to keep the current film.' : ''}</p>` : ''}
+  <button type="submit">Save</button>
+</form>
+<h2>The keepsake box</h2>
+<ul>${rows || '<li>Nothing in the box yet.</li>'}</ul>`;
 }
