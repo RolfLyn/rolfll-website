@@ -1,10 +1,12 @@
 import type { R2 } from './types';
 
-export type MediaKind = 'photo' | 'audio';
+export type MediaKind = 'photo' | 'audio' | 'page' | 'film';
 
 export const MAX_BYTES: Record<MediaKind, number> = {
   photo: 10 * 1024 * 1024,
   audio: 25 * 1024 * 1024,
+  page: 5 * 1024 * 1024,
+  film: 100 * 1024 * 1024,
 };
 
 const EXTENSION_FOR_TYPE: Record<MediaKind, Record<string, string>> = {
@@ -13,17 +15,25 @@ const EXTENSION_FOR_TYPE: Record<MediaKind, Record<string, string>> = {
     'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/mpeg': 'mp3',
     'audio/aac': 'aac', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
   },
+  page: { 'text/html': 'html' },
+  film: { 'video/mp4': 'mp4', 'video/quicktime': 'mov' },
 };
 
 const TYPE_FOR_EXTENSION: Record<MediaKind, Record<string, string>> = {
   photo: { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' },
   audio: { m4a: 'audio/mp4', mp3: 'audio/mpeg', aac: 'audio/aac', wav: 'audio/wav' },
+  page: { html: 'text/html', htm: 'text/html' },
+  film: { mp4: 'video/mp4', mov: 'video/quicktime' },
 };
 
 const TYPE_ERROR: Record<MediaKind, string> = {
   photo: 'Photo must be JPG, PNG, WebP or GIF.',
   audio: 'Sound must be M4A, MP3, AAC or WAV.',
+  page: 'Page must be an HTML file.',
+  film: 'Film must be MP4 or MOV.',
 };
+
+const SIZE_LABEL: Record<MediaKind, string> = { photo: 'Photo', audio: 'Sound', page: 'Page', film: 'Film' };
 
 export function resolveType(kind: MediaKind, file: { name: string; type: string }): string | null {
   const type = file.type.toLowerCase();
@@ -39,8 +49,7 @@ export function checkFile(kind: MediaKind, file: { name: string; type: string; s
   const type = resolveType(kind, file);
   if (!type) return { ok: false, error: TYPE_ERROR[kind] };
   if (file.size > MAX_BYTES[kind]) {
-    const label = kind === 'photo' ? 'Photo' : 'Sound';
-    return { ok: false, error: `${label} is too large (max ${MAX_BYTES[kind] / 1024 / 1024} MB).` };
+    return { ok: false, error: `${SIZE_LABEL[kind]} is too large (max ${MAX_BYTES[kind] / 1024 / 1024} MB).` };
   }
   return { ok: true, type };
 }

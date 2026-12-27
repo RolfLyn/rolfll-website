@@ -25,7 +25,7 @@ describe('checkFile', () => {
     const tooBig = checkFile('photo', { name: 'a.jpg', type: 'image/jpeg', size: MAX_BYTES.photo + 1 });
     expect(tooBig.ok).toBe(false);
     expect(!tooBig.ok && tooBig.error).toContain('too large');
-    expect(MAX_BYTES).toEqual({ photo: 10 * 1024 * 1024, audio: 25 * 1024 * 1024 });
+    expect(MAX_BYTES).toEqual({ photo: 10 * 1024 * 1024, audio: 25 * 1024 * 1024, page: 5 * 1024 * 1024, film: 100 * 1024 * 1024 });
   });
 
   it('explains unsupported types', () => {
@@ -98,5 +98,27 @@ describe('serveMedia', () => {
     expect(res.status).toBe(416);
     expect(res.headers.get('Content-Range')).toBe('bytes */100');
     expect(await serveMedia(r2, 'nope.m4a', req())).toBeNull();
+  });
+});
+
+describe('pages and films', () => {
+  it('accepts an HTML page, also with a generic type or .htm', () => {
+    expect(checkFile('page', { name: 'a.html', type: 'application/octet-stream', size: 10 })).toEqual({ ok: true, type: 'text/html' });
+    expect(checkFile('page', { name: 'a.htm', type: '', size: 10 })).toEqual({ ok: true, type: 'text/html' });
+    expect(checkFile('page', { name: 'a.html', type: 'text/html', size: 10 })).toEqual({ ok: true, type: 'text/html' });
+  });
+
+  it('refuses other files and big pages', () => {
+    expect(checkFile('page', { name: 'a.pdf', type: 'application/pdf', size: 10 })).toEqual({ ok: false, error: 'Page must be an HTML file.' });
+    expect(MAX_BYTES.page).toBe(5 * 1024 * 1024);
+    expect(checkFile('page', { name: 'a.html', type: 'text/html', size: 6 * 1024 * 1024 })).toEqual({ ok: false, error: 'Page is too large (max 5 MB).' });
+  });
+
+  it('accepts MP4 and MOV films up to 100 MB', () => {
+    expect(checkFile('film', { name: 'a.mov', type: '', size: 10 })).toEqual({ ok: true, type: 'video/quicktime' });
+    expect(checkFile('film', { name: 'a.mp4', type: 'video/mp4', size: 10 })).toEqual({ ok: true, type: 'video/mp4' });
+    expect(checkFile('film', { name: 'a.avi', type: 'video/x-msvideo', size: 10 })).toEqual({ ok: false, error: 'Film must be MP4 or MOV.' });
+    expect(MAX_BYTES.film).toBe(100 * 1024 * 1024);
+    expect(newKey('page', 'text/html')).toMatch(/\.html$/);
   });
 });
