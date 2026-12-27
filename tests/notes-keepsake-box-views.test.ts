@@ -86,3 +86,10 @@ describe('the reading room page', () => {
     expect(html).toContain('href="/for-you/admin/reading-room/box"');
   });
 });
+
+describe('the full-screen layout', () => {
+  it('stretches the main element that the shell wraps around the bar and the frame', () => {
+    const html = boxItemPage({ item: page, back: HREF, pageSrc: 'x', mediaBase: '/m' });
+    expect(html).toMatch(/main \{[^}]*display: flex[^}]*flex-direction: column[^}]*height: 100dvh/);
+  });
+});

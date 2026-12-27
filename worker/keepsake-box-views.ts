@@ -50,7 +50,8 @@ ${cards || '<p>Nothing in the box yet.</p>'}
 
 const ITEM_STYLE = `
 html, body { margin: 0; height: 100%; background: #1a120c; }
-body { display: flex; flex-direction: column; height: 100dvh; font-family: 'Cormorant Garamond', Georgia, serif; }
+body { font-family: 'Cormorant Garamond', Georgia, serif; }
+main { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
 .bar { flex: 0 0 44px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0 1rem; padding-top: env(safe-area-inset-top, 0px); background: #2b1d13; color: #e6d3b3; }
 .bar a { color: #e6d3b3; font-style: italic; font-size: 1.1rem; white-space: nowrap; }
 .bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; color: #b9a283; }
