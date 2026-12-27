@@ -961,14 +961,16 @@ async function showMedia(
 ): Promise<Response> {
   const session = asAdmin ? await adminSession(request, cfg, now) : await readerSession(request, cfg, now);
   if (!session) return notFound();
+  // A film in the keepsake box plays for her even if the note it came from is still in the future.
+  const boxFilm = (await tryLoad(() => loadBox(env.NOTES), 'keepsake box'))?.some((x) => x.film && (x.film.key === key || x.film.poster === key));
+  if (boxFilm) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   const note = findByMediaKey(await loadNotes(env.NOTES), key);
   if (note) {
     if (!asAdmin && note.date > noteDay(now, cfg)) return notFound();
     return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   }
   const keepsake = (await tryLoad(() => loadSongs(env.NOTES), 'songs'))?.some((x) => x.audio.key === key) ||
-    (await tryLoad(() => loadAlbum(env.NOTES), 'album'))?.some((x) => x.photo.key === key) ||
-    (await tryLoad(() => loadBox(env.NOTES), 'keepsake box'))?.some((x) => x.film && (x.film.key === key || x.film.poster === key));
+    (await tryLoad(() => loadAlbum(env.NOTES), 'album'))?.some((x) => x.photo.key === key);
   if (keepsake) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   const book = (await tryLoad(() => loadBooks(env.NOTES), 'books'))?.find((b) => b.audio.key === key);
   if (book) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();

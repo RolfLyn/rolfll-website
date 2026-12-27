@@ -129,7 +129,7 @@ export function boxAdmin(d: {
   ${kind === 'film' || !e ? `<label>Film from a note <select name="noteDate"><option value="">None</option>${options}</select></label>
   <label class="file">Or upload a film<input type="file" name="film" accept="video/mp4,video/quicktime,.mp4,.mov"></label>
   <label class="file">Still before it plays (optional)<input type="file" name="poster" accept="image/*"></label>
-  <p class="hint">MP4 or MOV, up to 100 MB.${e ? ' Leave everything empty to keep the current film.' : ''}</p>` : ''}
+  <p class="hint">MP4 or MOV, up to 50 MB. Bigger films: put them in a daily note and pick that note here.${e ? ' Leave everything empty to keep the current film.' : ''}</p>` : ''}
   <button type="submit">Save</button>
 </form>
 <h2>The keepsake box</h2>

@@ -259,3 +259,25 @@ describe('the keepsake box in admin', () => {
     expect(kv.data.get('keepsake_box_seen')).toBeUndefined();
   });
 });
+
+describe('review fixes', () => {
+  it('plays a box film for her even when the note it came from is still in the future', async () => {
+    const { env, kv, reader } = await setup();
+    kv.data.set('notes', JSON.stringify([
+      { date: '2026-10-01', text: 'today' },
+      { date: '2026-12-31', text: 'later', video: { key: FILM_KEY, type: 'video/mp4', poster: POSTER } },
+    ]));
+    expect((await handleRequest(get(`/for-you/media/${FILM_KEY}`, reader), env, NOW)).status).toBe(200);
+    expect((await handleRequest(get(`/for-you/media/${POSTER}`, reader), env, NOW)).status).toBe(200);
+  });
+
+  it('still hides a future note film that is not in the box', async () => {
+    const { env, kv, reader } = await setup();
+    kv.data.set('keepsake_box', JSON.stringify([page]));
+    kv.data.set('notes', JSON.stringify([
+      { date: '2026-10-01', text: 'today' },
+      { date: '2026-12-31', text: 'later', video: { key: FILM_KEY, type: 'video/mp4', poster: POSTER } },
+    ]));
+    expect((await handleRequest(get(`/for-you/media/${FILM_KEY}`, reader), env, NOW)).status).toBe(404);
+  });
+});

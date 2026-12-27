@@ -25,7 +25,7 @@ describe('checkFile', () => {
     const tooBig = checkFile('photo', { name: 'a.jpg', type: 'image/jpeg', size: MAX_BYTES.photo + 1 });
     expect(tooBig.ok).toBe(false);
     expect(!tooBig.ok && tooBig.error).toContain('too large');
-    expect(MAX_BYTES).toEqual({ photo: 10 * 1024 * 1024, audio: 25 * 1024 * 1024, page: 5 * 1024 * 1024, film: 100 * 1024 * 1024 });
+    expect(MAX_BYTES).toEqual({ photo: 10 * 1024 * 1024, audio: 25 * 1024 * 1024, page: 5 * 1024 * 1024, film: 50 * 1024 * 1024 });
   });
 
   it('explains unsupported types', () => {
@@ -117,8 +117,9 @@ describe('pages and films', () => {
   it('accepts MP4 and MOV films up to 100 MB', () => {
     expect(checkFile('film', { name: 'a.mov', type: '', size: 10 })).toEqual({ ok: true, type: 'video/quicktime' });
     expect(checkFile('film', { name: 'a.mp4', type: 'video/mp4', size: 10 })).toEqual({ ok: true, type: 'video/mp4' });
+    expect(checkFile('film', { name: 'a.mp4', type: 'video/mp4', size: 51 * 1024 * 1024 })).toEqual({ ok: false, error: 'Film is too large (max 50 MB).' });
     expect(checkFile('film', { name: 'a.avi', type: 'video/x-msvideo', size: 10 })).toEqual({ ok: false, error: 'Film must be MP4 or MOV.' });
-    expect(MAX_BYTES.film).toBe(100 * 1024 * 1024);
+    expect(MAX_BYTES.film).toBe(50 * 1024 * 1024);
     expect(newKey('page', 'text/html')).toMatch(/\.html$/);
   });
 });

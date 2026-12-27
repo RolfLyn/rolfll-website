@@ -6,7 +6,7 @@ export const MAX_BYTES: Record<MediaKind, number> = {
   photo: 10 * 1024 * 1024,
   audio: 25 * 1024 * 1024,
   page: 5 * 1024 * 1024,
-  film: 100 * 1024 * 1024,
+  film: 50 * 1024 * 1024,
 };
 
 const EXTENSION_FOR_TYPE: Record<MediaKind, Record<string, string>> = {
