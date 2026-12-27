@@ -8,6 +8,7 @@ import {
 import { BOOK_LIMITS, spineLook, type Book, type BookDraft, type Played } from './books';
 import type { EntryReply } from './after-dark';
 import { sideboard, keepsakesAdmin } from './keepsake-views';
+import type { BoxItem, BoxSeen } from './keepsake-box';
 import type { Song, AlbumPhoto } from './keepsakes';
 
 const ROOM_STYLE = `
@@ -194,6 +195,8 @@ function readOn(book: Book): string {
 export interface Keepsakes {
   songs: Song[]; songsPlayed: Played[]; album: AlbumPhoto[]; albumSeen: string | null;
   songPlayAction?: string; albumSeenAction?: string;
+  /** The keepsake box with where it opens (her page or admin's preview); absent when it could not be read. */
+  box?: { items: BoxItem[]; seen: BoxSeen[]; href: string };
 }
 
 export function readingRoomPage({ books, played, replies, back, mediaBase, playAction, reply, open, unsent, preview, keepsakes, plans, planBase }: {

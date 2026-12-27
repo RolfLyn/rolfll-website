@@ -2,6 +2,8 @@ import { escapeHtml } from './html';
 import { formatStamp } from './views';
 import { albumHasNew, songsUnplayed, KEEPSAKE_LIMITS, type Song, type AlbumPhoto, type SongDraft } from './keepsakes';
 import type { Played } from './books';
+import { boxSideboardItem, BOX_ITEM_STYLE } from './keepsake-box-views';
+import type { BoxItem, BoxSeen } from './keepsake-box';
 
 const CAVEAT = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500&display=swap">';
 
@@ -285,12 +287,15 @@ function link(home: string, open: string): string {
 const DECK = (title: string) => `<span class="platter"><span class="record"><span class="lbl">${escapeHtml(title)}</span></span></span><span class="arm"><span class="pivot"></span></span>`;
 
 /** The lamp-lit sideboard under the shelf, with its two sheets; empty when there is nothing on it. */
-export function sideboard({ songs, songsPlayed, album, albumSeen, mediaBase, home, open, songPlayAction, albumSeenAction, csrf }: {
+export function sideboard({ songs, songsPlayed, album, albumSeen, mediaBase, home, open, songPlayAction, albumSeenAction, csrf, box }: {
   songs: Song[]; songsPlayed: Played[]; album: AlbumPhoto[]; albumSeen: string | null;
   mediaBase: string; home: string; open?: string;
   songPlayAction?: string; albumSeenAction?: string; csrf?: string;
+  /** The keepsake box; left out when it could not be read. */
+  box?: { items: BoxItem[]; seen: BoxSeen[]; href: string };
 }): string {
-  if (!songs.length && !album.length) return '';
+  const boxItem = box ? boxSideboardItem(box) : '';
+  if (!songs.length && !album.length && !boxItem) return '';
   const unplayed = songsUnplayed(songs, songsPlayed);
   const items: string[] = [];
   const sheets: string[] = [];
@@ -321,10 +326,11 @@ ${pages}
 <a class="keep-close" href="${escapeHtml(home)}">Close</a>
 </article></div>`);
   }
+  if (boxItem) items.push(boxItem);
   const recording = songPlayAction && albumSeenAction && csrf
     ? ` data-played="${escapeHtml(songPlayAction)}" data-seen="${escapeHtml(albumSeenAction)}" data-csrf="${escapeHtml(csrf)}"`
     : '';
-  return `${album.length ? CAVEAT : ''}<style>${KEEPSAKE_STYLE}</style>
+  return `${album.length ? CAVEAT : ''}<style>${KEEPSAKE_STYLE}${boxItem ? BOX_ITEM_STYLE : ''}</style>
 <div class="sideboard"${recording}>
 <div class="glow"></div>
 <div class="board-top">
