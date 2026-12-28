@@ -91,3 +91,32 @@ export function parseCrossword(raw: string | null): Crossword | null {
 }
 
 export const opensIn = (c: Crossword, now: Date): number => Date.parse(c.opens) - now.getTime();
+
+// Her letters, kept on the server so they follow her whichever way she opens the page.
+// Rows like the grid's, with a capital letter or . on each open square and # on each black one.
+export interface Progress { at: string; rows: string[] }
+
+export function checkProgress(letters: string, c: Crossword): string[] {
+  const rows = letters.split('|');
+  if (rows.length !== c.grid.length) throw new Problem('The letters do not fit the grid.');
+  rows.forEach((row, r) => {
+    if (row.length !== c.grid[r].length) throw new Problem('The letters do not fit the grid.');
+    [...row].forEach((ch, col) => {
+      const black = c.grid[r][col] === '#';
+      if (black ? ch !== '#' : !/^[A-Z.]$/.test(ch)) throw new Problem('The letters do not fit the grid.');
+    });
+  });
+  return rows;
+}
+
+/** Null when nothing is kept, it can't be read, or it belongs to another crossword. */
+export function parseProgress(raw: string | null, c: Crossword): Progress | null {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw);
+    if (!isObject(v) || v.id !== c.id || typeof v.at !== 'string' || !Array.isArray(v.rows)) return null;
+    return { at: v.at, rows: checkProgress(v.rows.join('|'), c) };
+  } catch {
+    return null;
+  }
+}

@@ -68,7 +68,7 @@ import {
 } from './plans';
 import { renderMarkdown } from './markdown';
 import { planPage } from './plans-views';
-import { parseCrossword, opensIn, type Crossword } from './crossword';
+import { parseCrossword, opensIn, checkProgress, parseProgress, type Crossword } from './crossword';
 import { crosswordPage, shutPage } from './crossword-views';
 import type { Env, KV, R2 } from './types';
 
@@ -107,6 +107,7 @@ const GIFT_ARCHIVED_KEY = 'gift_archived';
 /** Where she is, for the time switch: a key of ZONES. */
 const READER_ZONE_KEY = 'reader_zone';
 const CROSSWORD_KEY = 'crossword';
+const CROSSWORD_PROGRESS_KEY = 'crossword_progress';
 const PLANS_KEY = 'plans';
 const PLANS_READ_KEY = 'plans_read';
 const PLAN_PICKS_KEY = 'plan_picks';
@@ -498,7 +499,24 @@ async function showPresent(request: Request, kv: KV, cfg: Config, now: Date): Pr
   const c = await loadCrossword(kv);
   if (!c) return notFound();
   const left = opensIn(c, now);
-  return html(left > 0 ? shutPage(c, left, cfg.base) : crosswordPage(c, cfg.base));
+  if (left > 0) return html(shutPage(c, left, cfg.base));
+  const session = (await readerSession(request, cfg, now))!;
+  const saved = parseProgress(await kv.get(CROSSWORD_PROGRESS_KEY).catch(() => null), c);
+  return html(crosswordPage(c, cfg.base, false, { action: `${cfg.base}/present/progress`, csrf: await csrfToken(session, cfg.secret), saved }));
+}
+
+// Her letters as she types them, so they are there next time however she opens the page.
+async function handleCrosswordProgress(request: Request, kv: KV, cfg: Config, now: Date): Promise<Response> {
+  const session = await readerSession(request, cfg, now);
+  if (!session) return redirect(cfg.base);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  const c = await tryLoad(() => loadCrossword(kv), 'crossword');
+  if (!c || opensIn(c, now) > 0) return notFound();
+  let rows: string[];
+  try { rows = checkProgress(field(form, 'letters'), c); } catch { return new Response('The letters do not fit the grid.', { status: 400, headers: PAGE_HEADERS }); }
+  await kv.put(CROSSWORD_PROGRESS_KEY, JSON.stringify({ id: c.id, at: now.toISOString(), rows }));
+  return quietDone();
 }
 
 // For him: how it looks shut, or already open with ?open=1. Letters typed here are not kept.
@@ -2345,6 +2363,7 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/event/photos/delete': return await eventAdminAction(request, env, cfg, now, 'photo-delete');
       case 'POST /admin/event/clear': return await eventAdminAction(request, env, cfg, now, 'clear');
       case 'GET /present': return await showPresent(request, kv, cfg, now);
+      case 'POST /present/progress': return await handleCrosswordProgress(request, kv, cfg, now);
       case 'GET /admin/present': return await showPresentPreview(request, kv, cfg, now, url);
       case 'GET /gift': return await showGift(request, kv, cfg, now);
       case 'POST /gift/save': return await handleGiftSave(request, kv, cfg, now);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { checkCrossword, slots } from '../worker/crossword';
+import { checkCrossword, slots, checkProgress, parseProgress } from '../worker/crossword';
 import { timeLeft } from '../worker/opening';
 import { handleRequest } from '../worker/index';
 import type { Env } from '../worker/types';
@@ -54,7 +54,7 @@ async function setup(stored: string | null = JSON.stringify(puzzle)) {
     const res = await handleRequest(new Request(`https://x.com/for-you${path}`, { headers: { Cookie: cookie, ...IP } }), env, when);
     return { status: res.status, body: await res.text() };
   };
-  return { reader, admin, page };
+  return { reader, admin, page, env, kv };
 }
 
 describe('the present', () => {
@@ -92,5 +92,53 @@ describe('the present', () => {
       expect(body).toContain('a note');
       expect(body).not.toContain('opening-link');
     }
+  });
+});
+
+describe('her progress, kept on the server', () => {
+  const post = (env: Env, cookie: string, fields: Record<string, string>, when: Date) => handleRequest(new Request('https://x.com/for-you/present/progress', {
+    method: 'POST', body: new URLSearchParams(fields), headers: { Cookie: cookie, ...IP },
+  }), env, when);
+  async function open() {
+    const s = await setup();
+    const body = (await s.page('/present', s.reader, AT)).body;
+    const csrf = /"csrf":"([^"]+)"/.exec(body)?.[1] ?? '';
+    return { ...s, csrf };
+  }
+
+  it('checks letters against the grid', () => {
+    const c = checkCrossword(puzzle);
+    expect(checkProgress('CA.|O#.|W..', c)).toEqual(['CA.', 'O#.', 'W..']);
+    expect(() => checkProgress('CA.|OX.|W..', c)).toThrow();
+    expect(() => checkProgress('CA.|O#.', c)).toThrow();
+    expect(() => checkProgress('ca.|O#.|W..', c)).toThrow();
+    expect(parseProgress(JSON.stringify({ id: 'other', at: 'x', rows: ['CA.', 'O#.', 'W..'] }), c)).toBeNull();
+    expect(parseProgress('{broken', c)).toBeNull();
+    expect(parseProgress(JSON.stringify({ id: 'test', at: '2026-12-25T13:00:00.000Z', rows: ['CA.', 'O#.', 'W..'] }), c))
+      .toEqual({ at: '2026-12-25T13:00:00.000Z', rows: ['CA.', 'O#.', 'W..'] });
+  });
+
+  it('keeps her letters and gives them back next time', async () => {
+    const { env, reader, page, csrf } = await open();
+    expect(csrf).not.toBe('');
+    const res = await post(env, reader, { csrf, letters: 'CA.|O#.|W..' }, AT);
+    expect(res.status).toBe(204);
+    const body = (await page('/present', reader, AT)).body;
+    expect(body).toContain('"rows":["CA.","O#.","W.."]');
+  });
+
+  it('refuses a save without her, without the token, before it opens, or that does not fit', async () => {
+    const { env, kv, reader, csrf } = await open();
+    expect((await post(env, '', { csrf, letters: 'CA.|O#.|W..' }, AT)).status).not.toBe(204);
+    expect((await post(env, reader, { csrf: 'nope', letters: 'CA.|O#.|W..' }, AT)).status).toBe(403);
+    expect((await post(env, reader, { csrf, letters: 'CA.|O#.|W..' }, BEFORE)).status).toBe(404);
+    expect((await post(env, reader, { csrf, letters: 'CAT' }, AT)).status).toBe(400);
+    expect(kv.data.has('crossword_progress')).toBe(false);
+  });
+
+  it('leaves his early look out of it', async () => {
+    const { env, admin, page, reader, csrf } = await open();
+    await post(env, reader, { csrf, letters: 'CA.|O#.|W..' }, AT);
+    expect((await page('/admin/present?open=1', admin, AT)).body).not.toContain('"rows"');
   });
 });

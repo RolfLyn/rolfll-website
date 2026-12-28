@@ -1,4 +1,4 @@
-import type { Crossword } from './crossword';
+import type { Crossword, Progress } from './crossword';
 import { escapeHtml } from './html';
 import { OPENING_SCRIPT, timerMarkup } from './opening';
 import { GIFT_ICON, READER_FONTS, shell } from './views';
@@ -84,7 +84,8 @@ button { font: inherit; touch-action: manipulation; -webkit-tap-highlight-color:
 }
 `;
 
-// All her letters stay on her phone (localStorage), so closing the page loses nothing.
+// Her letters are kept twice: on her phone (localStorage) straight away, and on the server a moment later,
+// so they are still there if the phone's storage is wiped or she opens the page another way. The newer copy wins.
 const PUZZLE_SCRIPT = `<script>
 (function () {
   var P = JSON.parse(document.getElementById('puzzle').textContent);
@@ -95,11 +96,49 @@ const PUZZLE_SCRIPT = `<script>
   function open(r, c) { return r >= 0 && r < R && c >= 0 && c < C && G[r][c] !== '#'; }
   function each(f) { for (var r = 0; r < R; r++) for (var c = 0; c < C; c++) if (open(r, c)) f(r, c); }
   for (var r = 0; r < R; r++) { state.push([]); for (var c = 0; c < C; c++) state[r].push(''); }
+  var keep = P.keep, local = null, localAt = 0;
   try {
-    var saved = JSON.parse(localStorage.getItem(key) || 'null');
-    if (saved) each(function (r, c) { if (/^[A-Z]$/.test((saved[r] || [])[c])) state[r][c] = saved[r][c]; });
-  } catch (e) {}
-  function save() { if (key) try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {} }
+    local = JSON.parse(localStorage.getItem(key) || 'null');
+    // Older pages kept just the letters, with no time.
+    if (local && !Array.isArray(local)) { localAt = Number(local.at) || 0; local = local.state; }
+  } catch (e) { local = null; }
+  var server = keep && keep.saved, serverAt = server ? Date.parse(server.at) || 0 : 0;
+  var fromServer = server && (!local || serverAt >= localAt);
+  each(function (r, c) {
+    var l = fromServer ? server.rows[r].charAt(c) : ((local || [])[r] || [])[c];
+    if (/^[A-Z]$/.test(l || '')) state[r][c] = l;
+  });
+  function rows() {
+    var out = [];
+    for (var r = 0; r < R; r++) { var line = ''; for (var c = 0; c < C; c++) line += open(r, c) ? (state[r][c] || '.') : '#'; out.push(line); }
+    return out.join('|');
+  }
+  var timer = null, sent = server ? server.rows.join('|') : null;
+  function body() { return 'csrf=' + encodeURIComponent(keep.csrf) + '&quiet=1&letters=' + encodeURIComponent(rows()); }
+  function push(leaving) {
+    clearTimeout(timer); timer = null;
+    if (!keep || rows() === sent) return;
+    var b = body(), now = rows();
+    if (leaving && navigator.sendBeacon) {
+      if (navigator.sendBeacon(keep.action, new Blob([b], { type: 'application/x-www-form-urlencoded' }))) sent = now;
+      return;
+    }
+    try {
+      fetch(keep.action, { method: 'POST', body: b, credentials: 'same-origin', keepalive: true,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
+        .then(function (res) { if (res.ok) sent = now; }, function () {});
+    } catch (e) {}
+  }
+  function save() {
+    if (key) try { localStorage.setItem(key, JSON.stringify({ at: Date.now(), state: state })); } catch (e) {}
+    if (keep) { clearTimeout(timer); timer = setTimeout(push, 800); }
+  }
+  if (keep) {
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') push(true); });
+    window.addEventListener('pagehide', function () { push(true); });
+    // Letters only this phone had go up to the server too.
+    if (!fromServer && local) push();
+  }
 
   var grid = $('grid');
   grid.style.gridTemplateColumns = 'repeat(' + C + ', minmax(0, 1fr))';
@@ -243,10 +282,14 @@ const PUZZLE_SCRIPT = `<script>
 })();
 </script>`;
 
-export function crosswordPage(c: Crossword, back: string, preview = false): string {
+/** Where her letters are saved, and what was saved last; left out for his early look. */
+export interface Keep { action: string; csrf: string; saved: Progress | null }
+
+export function crosswordPage(c: Crossword, back: string, preview = false, keep?: Keep): string {
   const data = JSON.stringify({
     grid: c.grid, shaded: c.shaded, across: c.across, down: c.down, done: c.done,
     store: preview ? '' : `crossword-${c.id}`,
+    keep: preview || !keep ? null : keep,
   }).replace(/</g, '\\u003c');
   return shell(c.title, PUZZLE_STYLE, `
 <div class="intro"><h1>${escapeHtml(c.title)}</h1>
