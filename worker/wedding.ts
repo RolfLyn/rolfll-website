@@ -286,8 +286,7 @@ export function mergeWedding(logs: Record<Person, WeddingLog>, settings: Wedding
 
   const ideas: ViewIdea[] = PEOPLE.flatMap((author) => logs[author].ideas.filter((i) => !gone.has(i.id)).map((original) => {
     const edits = PEOPLE.flatMap((p) => logs[p].ideaEdits.filter((e) => e.id === original.id).map((e) => ({ e, by: p })));
-    const last = newest(edits.map((x) => ({ ...x, at: x.e.at })));
-    const current = last && last.e.at >= original.at ? last.e : original;
+    const current = currentVersion(original, logs);
     const reactions: Partial<Record<Person, Reaction>> = {};
     for (const p of PEOPLE) {
       const r = logs[p].reactions.find((x) => x.idea === original.id);
@@ -336,4 +335,22 @@ export function mergeWedding(logs: Record<Person, WeddingLog>, settings: Wedding
     },
     newCount: ideas.filter((i) => i.isNew).length + guests.filter((g) => g.isNew).length,
   };
+}
+
+/** The version of an idea that counts: its newest edit from either person, or the original. Ties go to the earlier in reading order. */
+function currentVersion(original: Idea, logs: Record<Person, WeddingLog>): Idea {
+  const last = newest(PEOPLE.flatMap((p) => logs[p].ideaEdits.filter((e) => e.id === original.id)));
+  return last && last.at >= original.at ? last : original;
+}
+
+/**
+ * Every photo the planner still shows: for each idea not removed, the photo of its current version.
+ * Photos of older versions are no longer in use, so replacing or removing a photo lets it be cleaned up.
+ */
+export function weddingKeys(logs: Record<Person, WeddingLog>): string[] {
+  const gone = new Set(PEOPLE.flatMap((p) => logs[p].gone));
+  return PEOPLE.flatMap((p) => logs[p].ideas)
+    .filter((i) => !gone.has(i.id))
+    .map((i) => currentVersion(i, logs).photo?.key)
+    .filter((k): k is string => Boolean(k));
 }

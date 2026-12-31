@@ -173,3 +173,69 @@ describe('saving', () => {
     expect((await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'nonsense', id, tab: 'venue' })).status).toBe(400);
   });
 });
+
+describe('photos', () => {
+  const JPEG = () => new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])], 'barn.jpg', { type: 'image/jpeg' });
+  async function withPhoto() {
+    const s = await setup();
+    const rc = await s.csrf('/wedding', s.reader);
+    const ac = await s.csrf('/admin/wedding', s.admin);
+    await s.post('/wedding/save', s.reader, { csrf: rc, do: 'add-idea', tab: 'venue', topic: 'venue', title: 'A barn', photo: JPEG() });
+    const saved = parseWeddingLog(s.kv.data.get('wedding_reader') ?? null).ideas[0];
+    return { ...s, rc, ac, saved };
+  }
+
+  it('stores a photo with an idea and serves it to both', async () => {
+    const { media, reader, admin, page, saved } = await withPhoto();
+    expect(saved.photo?.type).toBe('image/jpeg');
+    expect(media.objects.has(saved.photo!.key)).toBe(true);
+    expect((await page(`/media/${saved.photo!.key}`, reader)).status).toBe(200);
+    expect((await page(`/admin/media/${saved.photo!.key}`, admin)).status).toBe(200);
+    expect((await page('/wedding?tab=venue', reader)).body).toContain(`src="/for-you/media/${saved.photo!.key}"`);
+  });
+
+  it('refuses a too-big or wrong-type photo, keeps the typed title, stores nothing', async () => {
+    const s = await setup();
+    const rc = await s.csrf('/wedding', s.reader);
+    const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'big.jpg', { type: 'image/jpeg' });
+    const odd = new File([new Uint8Array([1, 2, 3])], 'thing.pdf', { type: 'application/pdf' });
+    for (const photo of [big, odd]) {
+      const res = await s.post('/wedding/save', s.reader, { csrf: rc, do: 'add-idea', tab: 'venue', topic: 'venue', title: 'Keep this title', photo });
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain('value="Keep this title"');
+    }
+    expect(s.media.objects.size).toBe(0);
+    expect(parseWeddingLog(s.kv.data.get('wedding_reader') ?? null).ideas).toEqual([]);
+  });
+
+  it('keeps the photo on an edit without a new one, and retires it when replaced or removed', async () => {
+    const s = await withPhoto();
+    const id = s.saved.id;
+    const old = s.saved.photo!.key;
+    await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'edit-idea', id, tab: 'venue', topic: 'venue', title: 'Still a barn' });
+    let body = (await s.page('/wedding?tab=venue', s.reader)).body;
+    expect(body).toContain('Still a barn');
+    expect(body).toContain(old);
+    await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'edit-idea', id, tab: 'venue', topic: 'venue', title: 'New photo', photo: JPEG() });
+    body = (await s.page('/wedding?tab=venue', s.reader)).body;
+    expect(body).not.toContain(old);
+    expect(s.kv.data.get('trash') ?? '').toContain(old);
+    const second = parseWeddingLog(s.kv.data.get('wedding_admin') ?? null).ideaEdits[0].photo!.key;
+    await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'edit-idea', id, tab: 'venue', topic: 'venue', title: 'No photo', 'remove-photo': '1' });
+    body = (await s.page('/wedding?tab=venue', s.reader)).body;
+    expect(body).not.toContain(second);
+    expect(s.kv.data.get('trash') ?? '').toContain(second);
+  });
+
+  it('retires the photo when the idea is removed', async () => {
+    const s = await withPhoto();
+    await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'remove', id: s.saved.id, tab: 'venue' });
+    expect(s.kv.data.get('trash') ?? '').toContain(s.saved.photo!.key);
+    expect((await s.page(`/media/${s.saved.photo!.key}`, s.reader)).status).toBe(404);
+  });
+
+  it('does not serve a photo to someone not logged in', async () => {
+    const { page, saved } = await withPhoto();
+    expect((await page(`/media/${saved.photo!.key}`, '')).status).toBe(404);
+  });
+});

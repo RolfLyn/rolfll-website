@@ -72,7 +72,7 @@ import { parseCrossword, opensIn, checkProgress, parseProgress, type Crossword }
 import { crosswordPage, shutPage } from './crossword-views';
 import {
   parseWeddingLog, parseWeddingSettings, mergeWedding, markSeen as markWeddingSeen, parseIdeaForm, addIdea, editIdea, react as weddingReact,
-  toggle as weddingToggle, addComment as addWeddingComment, removeComment as removeWeddingComment, removeThing, WEDDING_LIMITS,
+  toggle as weddingToggle, addComment as addWeddingComment, removeComment as removeWeddingComment, removeThing, WEDDING_LIMITS, weddingKeys,
   type WeddingLog, type WeddingSettings, type Reaction,
 } from './wedding';
 import { weddingPage } from './wedding-views';
@@ -444,7 +444,8 @@ async function keysInUse(kv: KV, notes: Note[], entries?: Entry[], books?: Book[
   const home = await tryLoad(() => loadHome(kv), 'home');
   const rounds = (await tryLoad(() => loadHomeRounds(kv), 'home rounds')) ?? [];
   const box = (await tryLoad(() => loadBox(kv), 'keepsake box')) ?? [];
-  return [...boxKeys(box),...giftPhotos.map((p) => p.key), ...(home?.pictures.map((p) => p.file) ?? []),
+  const wedding = await tryLoad(() => loadWedding(kv), 'wedding');
+  return [...(wedding ? weddingKeys(wedding.logs) : []), ...boxKeys(box),...giftPhotos.map((p) => p.key), ...(home?.pictures.map((p) => p.file) ?? []),
     ...rounds.flatMap((r) => r.pictures.map((p) => p.file)),
     ...notes.flatMap(attachmentKeys), ...entryKeys(others), ...bookKeys(shelf), ...photos.map((p) => p.key),
     ...songKeys(songs), ...albumKeys(album),
@@ -571,26 +572,44 @@ async function weddingAction(request: Request, env: Env, cfg: Config, now: Date,
     return renderWedding(kv, cfg, me, session, { tab, error, draft }, 400);
   };
 
+  // A photo is checked before anything is stored, and stored only once everything else is fine.
+  const upload = form.get('photo');
+  const file = typeof upload !== 'string' && upload && upload.size > 0 ? upload : null;
+  const check = file ? checkFile('photo', file) : null;
+  const retire = async (keys: string[]) => {
+    if (keys.length) await retireOrphans(env, keys, await keysInUse(kv, await loadNotes(kv)), now);
+  };
+
   switch (act) {
     case 'add-idea': {
       const { draft, error } = parseIdeaForm(get, settings);
       if (error) return refuse(error);
+      if (check && !check.ok) return refuse(check.error);
       if (log.ideas.length >= WEDDING_LIMITS.ideasPerPerson) return refuse(`The planner holds ${WEDDING_LIMITS.ideasPerPerson} ideas each.`);
       const newId = crypto.randomUUID();
-      await store(addIdea(log, { id: newId, ...draft, at }));
+      const photo = await storeUpload(env.MEDIA, 'photo', file, check?.ok ? check.type : undefined, undefined);
+      await store(addIdea(log, { id: newId, ...draft, ...(photo ? { photo } : {}), at }));
       return back(draft.topic, `#idea-${newId}`);
     }
     case 'edit-idea': {
       if (!target) return notFound();
       const { draft, error } = parseIdeaForm(get, settings);
       if (error) return refuse(error);
-      const { id: _id, author: _a, reactions: _r, comments: _c, flagged: _f, chosen: _ch, canChoose: _cc, isNew: _n, ...current } = target;
-      await store(editIdea(log, { ...current, ...draft, id, at }));
+      if (check && !check.ok) return refuse(check.error);
+      const old = target.photo;
+      const photo = get('remove-photo') === '1' && !file
+        ? undefined
+        : await storeUpload(env.MEDIA, 'photo', file, check?.ok ? check.type : undefined, old);
+      await store(editIdea(log, {
+        id, topic: draft.topic, title: draft.title, note: draft.note, link: draft.link, colours: draft.colours, ...(photo ? { photo } : {}), at,
+      }));
+      if (old && old.key !== photo?.key) await retire([old.key]);
       return back(draft.topic, `#idea-${id}`);
     }
     case 'remove': {
       if (!target && !view.guests.some((g) => g.id === id)) return notFound();
       await store(removeThing(log, id));
+      if (target?.photo) await retire([target.photo.key]);
       return back(tab);
     }
     case 'react': {
@@ -1161,6 +1180,8 @@ async function showMedia(
   const keepsake = (await tryLoad(() => loadSongs(env.NOTES), 'songs'))?.some((x) => x.audio.key === key) ||
     (await tryLoad(() => loadAlbum(env.NOTES), 'album'))?.some((x) => x.photo.key === key);
   if (keepsake) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
+  const wedding = await tryLoad(() => loadWedding(env.NOTES), 'wedding');
+  if (wedding && weddingKeys(wedding.logs).includes(key)) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   const book = (await tryLoad(() => loadBooks(env.NOTES), 'books'))?.find((b) => b.audio.key === key);
   if (book) return (await serveMedia(env.MEDIA, key, request)) ?? notFound();
   const photos = (await tryLoad(() => loadEventPhotos(env.NOTES), 'event photos')) ?? [];
