@@ -70,7 +70,11 @@ import { renderMarkdown } from './markdown';
 import { planPage } from './plans-views';
 import { parseCrossword, opensIn, checkProgress, parseProgress, type Crossword } from './crossword';
 import { crosswordPage, shutPage } from './crossword-views';
-import { parseWeddingLog, parseWeddingSettings, mergeWedding, markSeen as markWeddingSeen, type WeddingLog, type WeddingSettings } from './wedding';
+import {
+  parseWeddingLog, parseWeddingSettings, mergeWedding, markSeen as markWeddingSeen, parseIdeaForm, addIdea, editIdea, react as weddingReact,
+  toggle as weddingToggle, addComment as addWeddingComment, removeComment as removeWeddingComment, removeThing, WEDDING_LIMITS,
+  type WeddingLog, type WeddingSettings, type Reaction,
+} from './wedding';
 import { weddingPage } from './wedding-views';
 import type { Env, KV, R2 } from './types';
 
@@ -538,6 +542,89 @@ async function showWedding(request: Request, kv: KV, cfg: Config, now: Date, url
     await kv.put(WEDDING_KEY[me], JSON.stringify(markWeddingSeen(log, now.toISOString())));
   }
   return res;
+}
+
+// Every change goes into the writer's own log only, so the other person's work is never touched.
+async function weddingAction(request: Request, env: Env, cfg: Config, now: Date, me: Person): Promise<Response> {
+  const kv = env.NOTES;
+  const session = me === 'reader' ? await readerSession(request, cfg, now) : await adminSession(request, cfg, now);
+  if (!session) return redirect(me === 'reader' ? cfg.base : `${cfg.base}/admin`);
+  const form = await readForm(request);
+  if (!(await verifyCsrf(field(form, 'csrf'), session, cfg.secret))) return html(errorPage(EXPIRED), 403);
+  // Throws on corrupt data, before anything is written.
+  const { logs, settings } = await loadWedding(kv);
+  const log = logs[me];
+  const store = (next: WeddingLog) => kv.put(WEDDING_KEY[me], JSON.stringify(next));
+  const { home } = weddingPaths(cfg, me);
+  const at = now.toISOString();
+  const get = (name: string) => field(form, name);
+  const act = get('do');
+  const id = get('id');
+  const view = mergeWedding(logs, settings, me);
+  const ideas = view.topics.flatMap((t) => t.ideas);
+  const target = ideas.find((i) => i.id === id);
+  const tab = get('tab') || target?.topic || '';
+  const back = (topic: string, anchor = '') => redirect(`${home}?tab=${encodeURIComponent(topic)}${anchor}`);
+  const refuse = (error: string) => {
+    const draft: Record<string, string> = { form: act, id };
+    form.forEach((v, k) => { if (typeof v === 'string' && k !== 'csrf') draft[k] = v; });
+    return renderWedding(kv, cfg, me, session, { tab, error, draft }, 400);
+  };
+
+  switch (act) {
+    case 'add-idea': {
+      const { draft, error } = parseIdeaForm(get, settings);
+      if (error) return refuse(error);
+      if (log.ideas.length >= WEDDING_LIMITS.ideasPerPerson) return refuse(`The planner holds ${WEDDING_LIMITS.ideasPerPerson} ideas each.`);
+      const newId = crypto.randomUUID();
+      await store(addIdea(log, { id: newId, ...draft, at }));
+      return back(draft.topic, `#idea-${newId}`);
+    }
+    case 'edit-idea': {
+      if (!target) return notFound();
+      const { draft, error } = parseIdeaForm(get, settings);
+      if (error) return refuse(error);
+      const { id: _id, author: _a, reactions: _r, comments: _c, flagged: _f, chosen: _ch, canChoose: _cc, isNew: _n, ...current } = target;
+      await store(editIdea(log, { ...current, ...draft, id, at }));
+      return back(draft.topic, `#idea-${id}`);
+    }
+    case 'remove': {
+      if (!target && !view.guests.some((g) => g.id === id)) return notFound();
+      await store(removeThing(log, id));
+      return back(tab);
+    }
+    case 'react': {
+      if (!target) return notFound();
+      const value = get('value');
+      if (!['love', 'maybe', 'no', 'clear'].includes(value)) return refuse('Pick Love, Maybe or Not for us.');
+      await store(weddingReact(log, id, value === 'clear' ? null : value as Reaction, at));
+      return back(tab, `#idea-${id}`);
+    }
+    case 'flag':
+    case 'choose': {
+      if (!target) return notFound();
+      const on = get('on') === '1';
+      if (act === 'choose' && on && !target.canChoose) return refuse('An idea can be chosen once you both love it.');
+      await store(weddingToggle(log, act === 'flag' ? 'flags' : 'chosen', id, on, at));
+      return back(tab, `#idea-${id}`);
+    }
+    case 'comment': {
+      if (!target) return notFound();
+      const text = get('text').trim();
+      if (!text || text.length > WEDDING_LIMITS.comment) return refuse(`A comment needs text of up to ${WEDDING_LIMITS.comment} characters.`);
+      if (target.comments.length >= WEDDING_LIMITS.commentsPerIdea) return refuse(`An idea holds ${WEDDING_LIMITS.commentsPerIdea} comments.`);
+      await store(addWeddingComment(log, { id: crypto.randomUUID(), idea: id, text, at }));
+      return back(tab, `#idea-${id}`);
+    }
+    case 'uncomment': {
+      const comment = log.comments.find((c) => c.id === id);
+      if (!comment) return notFound();
+      await store(removeWeddingComment(log, id));
+      return back(tab, `#idea-${comment.idea}`);
+    }
+    default:
+      return refuse('That did not work. Please try again.');
+  }
 }
 
 async function loadCrossword(kv: KV): Promise<Crossword | null> {
@@ -2423,6 +2510,8 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'GET /present': return await showPresent(request, kv, cfg, now);
       case 'GET /wedding': return await showWedding(request, kv, cfg, now, url, 'reader');
       case 'GET /admin/wedding': return await showWedding(request, kv, cfg, now, url, 'admin');
+      case 'POST /wedding/save': return await weddingAction(request, env, cfg, now, 'reader');
+      case 'POST /admin/wedding/save': return await weddingAction(request, env, cfg, now, 'admin');
       case 'POST /present/progress': return await handleCrosswordProgress(request, kv, cfg, now);
       case 'GET /admin/present': return await showPresentPreview(request, kv, cfg, now, url);
       case 'GET /gift': return await showGift(request, kv, cfg, now);

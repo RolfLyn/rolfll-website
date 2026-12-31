@@ -148,13 +148,14 @@ export function parseWeddingLog(raw: string | null): WeddingLog {
     every(d.guests, isGuest) && every(d.guestEdits, isGuest) && every(d.gone, isId) &&
     typeof d.seen === 'string' && (d.seen === '' || isTime(d.seen));
   if (!ok) throw new Error('Stored wedding data is invalid');
+  const v = d as unknown as WeddingLog;
   return {
-    ideas: d.ideas.map((i) => pick(i, IDEA_KEYS)), ideaEdits: d.ideaEdits.map((i) => pick(i, IDEA_KEYS)),
-    reactions: d.reactions.map((r) => ({ idea: r.idea, value: r.value, at: r.at })),
-    comments: d.comments.map((c) => ({ id: c.id, idea: c.idea, text: c.text, at: c.at })),
-    flags: d.flags.map((t) => ({ idea: t.idea, on: t.on, at: t.at })), chosen: d.chosen.map((t) => ({ idea: t.idea, on: t.on, at: t.at })),
-    guests: d.guests.map((g) => pick(g, GUEST_KEYS)), guestEdits: d.guestEdits.map((g) => pick(g, GUEST_KEYS)),
-    gone: [...d.gone], seen: d.seen as string,
+    ideas: v.ideas.map((i) => pick(i, IDEA_KEYS)), ideaEdits: v.ideaEdits.map((i) => pick(i, IDEA_KEYS)),
+    reactions: v.reactions.map((r) => ({ idea: r.idea, value: r.value, at: r.at })),
+    comments: v.comments.map((c) => ({ id: c.id, idea: c.idea, text: c.text, at: c.at })),
+    flags: v.flags.map((t) => ({ idea: t.idea, on: t.on, at: t.at })), chosen: v.chosen.map((t) => ({ idea: t.idea, on: t.on, at: t.at })),
+    guests: v.guests.map((g) => pick(g, GUEST_KEYS)), guestEdits: v.guestEdits.map((g) => pick(g, GUEST_KEYS)),
+    gone: [...v.gone], seen: v.seen,
   };
 }
 

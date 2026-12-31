@@ -83,3 +83,93 @@ describe('the door and the page', () => {
     expect(kv.data.get('wedding_reader')).toBe('{broken');
   });
 });
+
+describe('saving', () => {
+  const W = (kv: { data: Map<string, string> }, who: 'reader' | 'admin') => parseWeddingLog(kv.data.get(`wedding_${who}`) ?? null);
+  async function both() {
+    const s = await setup();
+    return { ...s, rc: await s.csrf('/wedding', s.reader), ac: await s.csrf('/admin/wedding', s.admin) };
+  }
+  const addAs = async (s: Awaited<ReturnType<typeof both>>, who: 'reader' | 'admin', fields: Record<string, string> = {}) => {
+    const res = await s.post(who === 'reader' ? '/wedding/save' : '/admin/wedding/save', who === 'reader' ? s.reader : s.admin,
+      { csrf: who === 'reader' ? s.rc : s.ac, do: 'add-idea', tab: 'venue', topic: 'venue', title: 'A barn', ...fields });
+    return { res, id: W(s.kv, who).ideas.at(-1)?.id ?? '' };
+  };
+
+  it('adds an idea and shows it to both', async () => {
+    const s = await both();
+    const { res, id } = await addAs(s, 'reader', { note: 'by the water' });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('Location')).toBe(`/for-you/wedding?tab=venue#idea-${id}`);
+    expect((await s.page('/admin/wedding?tab=venue', s.admin)).body).toContain('A barn');
+    expect((await s.page('/wedding?tab=venue', s.reader)).body).toContain('by the water');
+  });
+
+  it('reader save leaves the admin log byte-identical', async () => {
+    const s = await both();
+    const { id } = await addAs(s, 'admin');
+    await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'comment', id, text: 'his', tab: 'venue' });
+    const before = s.kv.data.get('wedding_admin');
+    for (const fields of <Record<string, string>[]>[
+      { do: 'react', id, value: 'love' }, { do: 'flag', id, on: '1' }, { do: 'comment', id, text: 'hers' },
+      { do: 'edit-idea', id, topic: 'venue', title: 'Renamed' }, { do: 'remove', id },
+    ]) {
+      await s.post('/wedding/save', s.reader, { csrf: s.rc, tab: 'venue', ...fields });
+      expect(s.kv.data.get('wedding_admin')).toBe(before);
+    }
+    expect(W(s.kv, 'reader').gone).toEqual([id]);
+  });
+
+  it('needs two loves before choosing', async () => {
+    const s = await both();
+    const { id } = await addAs(s, 'reader');
+    await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'react', id, value: 'love', tab: 'venue' });
+    expect((await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'choose', id, on: '1', tab: 'venue' })).status).toBe(400);
+    await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'react', id, value: 'love', tab: 'venue' });
+    expect((await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'choose', id, on: '1', tab: 'venue' })).status).toBe(303);
+    expect((await s.page('/admin/wedding', s.admin)).body).toContain('Our wedding so far');
+    await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'react', id, value: 'clear', tab: 'venue' });
+    expect((await s.page('/admin/wedding', s.admin)).body).not.toContain('Our wedding so far');
+  });
+
+  it('refuses without the token and when not logged in', async () => {
+    const s = await both();
+    expect((await s.post('/wedding/save', s.reader, { csrf: 'nope', do: 'add-idea', topic: 'venue', title: 'x' })).status).toBe(403);
+    expect((await s.post('/admin/wedding/save', s.admin, { csrf: s.rc, do: 'add-idea', topic: 'venue', title: 'x' })).status).toBe(403);
+    const anon = await s.post('/wedding/save', '', { csrf: s.rc, do: 'add-idea', topic: 'venue', title: 'x' });
+    expect(anon.status).toBe(303);
+    expect(s.kv.data.has('wedding_reader')).toBe(true); // only the "seen" from opening the page
+    expect(W(s.kv, 'reader').ideas).toEqual([]);
+  });
+
+  it('refuses a link that is not a web address and keeps the typed title', async () => {
+    const s = await both();
+    const { res } = await addAs(s, 'reader', { title: 'Keep me', link: 'javascript:alert(1)' });
+    expect(res.status).toBe(400);
+    const body = await res.text();
+    expect(body).toContain('A link needs to start with https:// or http://.');
+    expect(body).toContain('value="Keep me"');
+    expect(W(s.kv, 'reader').ideas).toEqual([]);
+  });
+
+  it('either can remove an idea, and its comments go with it', async () => {
+    const s = await both();
+    const { id } = await addAs(s, 'reader');
+    await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'comment', id, text: 'a comment here', tab: 'venue' });
+    await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'remove', id, tab: 'venue' });
+    const body = (await s.page('/wedding?tab=venue', s.reader)).body;
+    expect(body).not.toContain('A barn');
+    expect(body).not.toContain('a comment here');
+  });
+
+  it('only removes your own comments, and 404s on things that are not there', async () => {
+    const s = await both();
+    const { id } = await addAs(s, 'reader');
+    await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'comment', id, text: 'mine', tab: 'venue' });
+    const cid = W(s.kv, 'reader').comments[0].id;
+    expect((await s.post('/admin/wedding/save', s.admin, { csrf: s.ac, do: 'uncomment', id: cid, tab: 'venue' })).status).toBe(404);
+    expect((await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'uncomment', id: cid, tab: 'venue' })).status).toBe(303);
+    expect((await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'react', id: A, value: 'love', tab: 'venue' })).status).toBe(404);
+    expect((await s.post('/wedding/save', s.reader, { csrf: s.rc, do: 'nonsense', id, tab: 'venue' })).status).toBe(400);
+  });
+});
