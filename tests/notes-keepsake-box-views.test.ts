@@ -93,3 +93,29 @@ describe('the full-screen layout', () => {
     expect(html).toMatch(/main \{[^}]*display: flex[^}]*flex-direction: column[^}]*height: 100dvh/);
   });
 });
+
+describe('tapping the box on the sideboard', () => {
+  // Runs the sideboard's own script against a tiny stand-in page and taps the box.
+  it('lets the link through instead of trying to open a sheet', () => {
+    const html = sideboard({ songs: [], songsPlayed: [], album: [], albumSeen: null, mediaBase: '/m', home: '/for-you/reading-room', box: { items: [film], seen: [], href: HREF } });
+    const script = /<script>([\s\S]*?)<\/script>\s*$/.exec(html)![1];
+    const listeners: Record<string, (e: unknown) => void> = {};
+    const el = (cls: string[], attrs: Record<string, string> = {}) => ({ cls, attrs, hidden: true, classList: { add() {}, remove() {}, contains: (c: string) => cls.includes(c), toggle() {} },
+      getAttribute: (n: string) => attrs[n] ?? null, setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, focus() {}, style: {} });
+    const box = el(['keep-item', 'box'], { href: HREF });
+    const matches = (node: ReturnType<typeof el>, sel: string) => sel.split(',').some((s) => {
+      const m = /^\.([\w-]+)(?:\[([\w-]+)\])?$/.exec(s.trim());
+      return !!m && node.cls.includes(m[1]) && (!m[2] || m[2] in node.attrs);
+    });
+    const board = { ...el(['sideboard']), getAttribute: () => null };
+    const document = {
+      querySelector: (s: string) => (s === '.sideboard' ? board : null), querySelectorAll: () => [], getElementById: () => null,
+      addEventListener: (type: string, f: (e: unknown) => void) => { listeners[type] = f; }, body: el([]), documentElement: el([]),
+    };
+    const window = { addEventListener() {}, location: { hash: '', search: '' }, history: { replaceState() {} }, matchMedia: () => ({ matches: false }) };
+    new Function('document', 'window', 'localStorage', 'fetch', 'navigator', script)(document, window, { getItem: () => null, setItem() {}, removeItem() {} }, () => Promise.resolve(), {});
+    let blocked = false;
+    listeners.click({ target: { closest: (s: string) => (matches(box, s) ? box : null) }, preventDefault: () => { blocked = true; } });
+    expect(blocked).toBe(false);
+  });
+});

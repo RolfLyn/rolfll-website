@@ -129,7 +129,8 @@ export const KEEPSAKE_SCRIPT = `<script>
   document.addEventListener('click', function (event) {
     var t = event.target;
     if (!t.closest) return;
-    var item = t.closest('.keep-item');
+    // Only the records and the album open as sheets; the box is a link to its own page.
+    var item = t.closest('.keep-item[data-sheet]');
     if (item) { event.preventDefault(); show(item.getAttribute('data-sheet')); return; }
     if (t.closest('.keep-close')) { event.preventDefault(); hide(); return; }
     if (shown && t === shown) hide();
