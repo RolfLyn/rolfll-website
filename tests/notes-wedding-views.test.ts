@@ -75,3 +75,13 @@ describe('the wedding page', () => {
     expect(C).toBeTruthy();
   });
 });
+
+describe('a guest whose group is gone', () => {
+  it('can still be edited and removed', () => {
+    const html = page(addGuest(EMPTY_WEDDING_LOG, guest(A, { name: 'Lost Guest', group: 'gone-group' })), EMPTY_WEDDING_LOG, { tab: 'guests' });
+    expect(html).toContain('Not in a group');
+    expect(html).toContain(`id="guest-${A}"`);
+    expect(html).toMatch(new RegExp(`name="do" value="remove"><input type="hidden" name="id" value="${A}"`));
+    expect(html).toMatch(new RegExp(`name="do" value="edit-guest"><input type="hidden" name="id" value="${A}"`));
+  });
+});

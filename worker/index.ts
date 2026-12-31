@@ -534,13 +534,21 @@ async function renderWedding(
 }
 
 // Showing the page counts as looking: it is drawn with the old "seen", then the viewer's own log moves on.
+// Only when there was something new, so a save followed by its page load doesn't write the same key twice in a
+// second (KV allows one write per second per key), and a failed write never breaks the page.
 async function showWedding(request: Request, kv: KV, cfg: Config, now: Date, url: URL, me: Person): Promise<Response> {
   const session = me === 'reader' ? await readerSession(request, cfg, now) : await adminSession(request, cfg, now);
   if (!session) return html(me === 'reader' ? readerLoginPage({ action: `${cfg.base}/login` }) : adminLoginPage({ action: `${cfg.base}/admin/login` }));
   const res = await renderWedding(kv, cfg, me, session, { tab: url.searchParams.get('tab') ?? '' });
-  if (res.status === 200) {
-    const log = parseWeddingLog(await kv.get(WEDDING_KEY[me]));
-    await kv.put(WEDDING_KEY[me], JSON.stringify(markWeddingSeen(log, now.toISOString())));
+  if (res.status === 200 && request.method === 'GET') {
+    try {
+      const w = await loadWedding(kv);
+      if (mergeWedding(w.logs, w.settings, me).newCount > 0) {
+        await kv.put(WEDDING_KEY[me], JSON.stringify(markWeddingSeen(w.logs[me], now.toISOString())));
+      }
+    } catch (error) {
+      console.error('Could not mark the wedding planner as seen', error);
+    }
   }
   return res;
 }

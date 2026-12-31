@@ -173,23 +173,26 @@ ${form(`${hid('do', 'remove')}${hid('id', i.id)}<button type="submit" onclick="r
 <label>A note<input type="text" name="note" maxlength="${WEDDING_LIMITS.note}" value="${e(v('note', g?.note ?? ''))}"></label>`;
   }
 
-  function guestsTab(): string {
-    const c = d.view.counts;
-    const groups = d.settings.groups.map((grp) => {
-      const list = d.view.guests.filter((g) => g.group === grp.id);
-      return list.length ? `<h2>${e(grp.name)}</h2><ul class="guests">${list.map((g) => `<li${g.isNew ? ' class="new"' : ''} id="guest-${g.id}"><span class="name">${e(g.name)}</span>
+  const guestItem = (g: ViewGuest) => `<li${g.isNew ? ' class="new"' : ''} id="guest-${g.id}"><span class="name">${e(g.name)}</span>
 <div class="meta">${e(sideName(g.side))} · ${SURE_LABEL[g.sure]}${g.note ? ` · ${e(g.note)}` : ''}</div>
 <details${open('edit-guest', g.id) ? ' open' : ''}><summary>Edit</summary>
 ${form(`${hid('do', 'edit-guest')}${hid('id', g.id)}${guestFields('edit-guest', g.id, g)}<button type="submit" class="main">Save</button>`, '', 'fields')}
 ${form(`${hid('do', 'remove')}${hid('id', g.id)}<button type="submit" onclick="return confirm('Remove this guest?')">Remove</button>`, '', 'fields')}
-</details></li>`).join('')}</ul>` : '';
+</details></li>`;
+
+  function guestsTab(): string {
+    const c = d.view.counts;
+    const groups = d.settings.groups.map((grp) => {
+      const list = d.view.guests.filter((g) => g.group === grp.id);
+      return list.length ? `<h2>${e(grp.name)}</h2><ul class="guests">${list.map(guestItem).join('')}</ul>` : '';
     }).join('');
+    // A guest whose group was removed (say by a stale read) stays reachable, so it can be moved or removed.
     const unknown = d.view.guests.filter((g) => !d.settings.groups.some((grp) => grp.id === g.group));
     return `<p class="counts">${c.total} ${c.total === 1 ? 'guest' : 'guests'}: ${c.his} his, ${c.hers} hers, ${c.both} both. ${c.must} must, ${c.hope} hope, ${c.maybe} maybe.</p>
 <details class="add"${open('add-guest') ? ' open' : ''}><summary>Add a guest</summary>
 ${form(`${hid('do', 'add-guest')}${guestFields('add-guest', '')}<button type="submit" class="main">Add</button>`, '', 'fields')}
 </details>
-${groups}${unknown.length ? `<h2>Other</h2><ul class="guests">${unknown.map((g) => `<li><span class="name">${e(g.name)}</span></li>`).join('')}</ul>` : ''}
+${groups}${unknown.length ? `<h2>Not in a group</h2><ul class="guests">${unknown.map(guestItem).join('')}</ul>` : ''}
 ${d.view.guests.length ? '' : '<p class="empty">No one on the list yet.</p>'}`;
   }
 
@@ -227,7 +230,9 @@ ${i.colours.length ? `<div class="palette">${i.colours.map((c) => `<i style="bac
   const tabs = `<nav class="tabs" aria-label="Topics">${d.view.topics.map((t) =>
     `<a class="tab${t.id === tab ? ' on' : ''}" href="${e(`${d.home}?tab=${encodeURIComponent(t.id)}`)}"${t.id === tab ? ' aria-current="page"' : ''}>${e(t.name)}${t.newCount ? '<i class="dot" aria-label="new"></i>' : ''}</a>`).join('')}
 <a class="tab${tab === 'guests' ? ' on' : ''}" href="${e(`${d.home}?tab=guests`)}"${tab === 'guests' ? ' aria-current="page"' : ''}>Guests${guestsNew ? '<i class="dot" aria-label="new"></i>' : ''}</a></nav>`;
-  const looseError = d.error && !d.draft?.form ? `<p class="error" role="alert">${e(d.error)}</p>` : '';
+  // Forms that show their own error; anything else (a reaction, a flag, choosing) shows it at the top.
+  const ownError = (f = '') => ['add-idea', 'edit-idea', 'comment', 'add-guest', 'edit-guest'].includes(f) || f.startsWith('topic-') || f.startsWith('group-');
+  const looseError = d.error && !ownError(d.draft?.form) ? `<p class="error" role="alert">${e(d.error)}</p>` : '';
 
   return shell('Our wedding', WEDDING_STYLE, `
 <p class="top"><a href="${e(d.back)}">Back</a></p>

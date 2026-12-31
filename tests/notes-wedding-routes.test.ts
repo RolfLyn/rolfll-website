@@ -138,7 +138,6 @@ describe('saving', () => {
     expect((await s.post('/admin/wedding/save', s.admin, { csrf: s.rc, do: 'add-idea', topic: 'venue', title: 'x' })).status).toBe(403);
     const anon = await s.post('/wedding/save', '', { csrf: s.rc, do: 'add-idea', topic: 'venue', title: 'x' });
     expect(anon.status).toBe(303);
-    expect(s.kv.data.has('wedding_reader')).toBe(true); // only the "seen" from opening the page
     expect(W(s.kv, 'reader').ideas).toEqual([]);
   });
 
@@ -299,5 +298,29 @@ describe('guests, topics and groups', () => {
     expect((await s.her({ do: 'topic-remove', id: 'venue' })).status).toBe(400);
     await s.her({ do: 'remove', id: parseWeddingLog(s.kv.data.get('wedding_reader') ?? null).guests[0].id });
     expect((await s.her({ do: 'group-remove', id: 'friends' })).status).toBe(400);
+  });
+});
+
+describe('after the review', () => {
+  it('only writes "seen" when there is something new, and a failed write never breaks the page', async () => {
+    const s = await setup();
+    expect((await s.page('/wedding', s.reader)).status).toBe(200);
+    expect(s.kv.data.has('wedding_reader')).toBe(false);
+    s.kv.data.set('wedding_admin', JSON.stringify(addIdea(EMPTY_WEDDING_LOG, idea(A))));
+    const put = s.kv.put.bind(s.kv);
+    s.kv.put = async (key: string, value: string) => { if (key === 'wedding_reader') throw new Error('429'); return put(key, value); };
+    const res = await s.page('/wedding', s.reader);
+    expect(res.status).toBe(200);
+    expect(res.body).toContain('class="idea new"');
+  });
+
+  it('shows why choosing did not work', async () => {
+    const s = await setup();
+    const rc = await s.csrf('/wedding', s.reader);
+    await s.post('/wedding/save', s.reader, { csrf: rc, do: 'add-idea', tab: 'venue', topic: 'venue', title: 'A barn' });
+    const id = parseWeddingLog(s.kv.data.get('wedding_reader') ?? null).ideas[0].id;
+    const res = await s.post('/wedding/save', s.reader, { csrf: rc, do: 'choose', id, on: '1', tab: 'venue' });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('An idea can be chosen once you both love it.');
   });
 });
