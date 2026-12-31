@@ -70,6 +70,8 @@ import { renderMarkdown } from './markdown';
 import { planPage } from './plans-views';
 import { parseCrossword, opensIn, checkProgress, parseProgress, type Crossword } from './crossword';
 import { crosswordPage, shutPage } from './crossword-views';
+import { parseWeddingLog, parseWeddingSettings, mergeWedding, markSeen as markWeddingSeen, type WeddingLog, type WeddingSettings } from './wedding';
+import { weddingPage } from './wedding-views';
 import type { Env, KV, R2 } from './types';
 
 const NOTES_KEY = 'notes';
@@ -107,6 +109,8 @@ const GIFT_ARCHIVED_KEY = 'gift_archived';
 /** Where she is, for the time switch: a key of ZONES. */
 const READER_ZONE_KEY = 'reader_zone';
 const CROSSWORD_KEY = 'crossword';
+const WEDDING_KEY: Record<Person, string> = { reader: 'wedding_reader', admin: 'wedding_admin' };
+const WEDDING_SETTINGS_KEY = 'wedding_settings';
 const CROSSWORD_PROGRESS_KEY = 'crossword_progress';
 const PLANS_KEY = 'plans';
 const PLANS_READ_KEY = 'plans_read';
@@ -484,6 +488,58 @@ async function giftWayIn(kv: KV, cfg: Config, today: string): Promise<{ href: st
   return state ? { href: `${cfg.base}/gift`, title: gift.title, waiting: giftWaiting(gift, state) } : null;
 }
 
+// ---------- the wedding planner ----------
+
+/** Both logs and the shared topics and groups; throws on corrupt data. */
+async function loadWedding(kv: KV): Promise<{ logs: Record<Person, WeddingLog>; settings: WeddingSettings }> {
+  return {
+    logs: { reader: parseWeddingLog(await kv.get(WEDDING_KEY.reader)), admin: parseWeddingLog(await kv.get(WEDDING_KEY.admin)) },
+    settings: parseWeddingSettings(await kv.get(WEDDING_SETTINGS_KEY)),
+  };
+}
+
+function weddingPaths(cfg: Config, me: Person) {
+  const home = me === 'reader' ? `${cfg.base}/wedding` : `${cfg.base}/admin/wedding`;
+  return { home, action: `${home}/save`, back: me === 'reader' ? cfg.base : `${cfg.base}/admin` };
+}
+
+/** Whether the other person added something since `me` last looked; false when it can't be read. */
+async function weddingNew(kv: KV, me: Person): Promise<boolean> {
+  const w = await tryLoad(() => loadWedding(kv), 'wedding');
+  return Boolean(w && mergeWedding(w.logs, w.settings, me).newCount > 0);
+}
+
+async function weddingNames(kv: KV): Promise<Record<Person, string>> {
+  const settings = await tryLoad(async () => parseSettings(await kv.get(LIST_SETTINGS_KEY)), 'list settings');
+  return { reader: settings?.readerName ?? 'Her', admin: settings?.adminName ?? 'Him' };
+}
+
+async function renderWedding(
+  kv: KV, cfg: Config, me: Person, session: string, view: { tab: string; error?: string; draft?: Record<string, string> }, status = 200,
+): Promise<Response> {
+  const paths = weddingPaths(cfg, me);
+  const w = await tryLoad(() => loadWedding(kv), 'wedding');
+  if (!w) return html(errorPage('The wedding planner could not be read just now. Nothing was changed.'), 500);
+  return html(weddingPage({
+    view: mergeWedding(w.logs, w.settings, me), settings: w.settings, me, names: await weddingNames(kv),
+    tab: view.tab, action: paths.action, home: paths.home, back: paths.back,
+    mediaBase: me === 'reader' ? `${cfg.base}/media` : `${cfg.base}/admin/media`,
+    csrf: await csrfToken(session, cfg.secret), error: view.error, draft: view.draft,
+  }), status);
+}
+
+// Showing the page counts as looking: it is drawn with the old "seen", then the viewer's own log moves on.
+async function showWedding(request: Request, kv: KV, cfg: Config, now: Date, url: URL, me: Person): Promise<Response> {
+  const session = me === 'reader' ? await readerSession(request, cfg, now) : await adminSession(request, cfg, now);
+  if (!session) return html(me === 'reader' ? readerLoginPage({ action: `${cfg.base}/login` }) : adminLoginPage({ action: `${cfg.base}/admin/login` }));
+  const res = await renderWedding(kv, cfg, me, session, { tab: url.searchParams.get('tab') ?? '' });
+  if (res.status === 200) {
+    const log = parseWeddingLog(await kv.get(WEDDING_KEY[me]));
+    await kv.put(WEDDING_KEY[me], JSON.stringify(markWeddingSeen(log, now.toISOString())));
+  }
+  return res;
+}
+
 async function loadCrossword(kv: KV): Promise<Crossword | null> {
   return parseCrossword(await kv.get(CROSSWORD_KEY));
 }
@@ -680,6 +736,7 @@ async function showReader(request: Request, kv: KV, cfg: Config, now: Date, url:
     opening: await presentWayIn(kv, cfg, now),
     gift: await giftWayIn(kv, cfg, day),
     home: await homeWayIn(kv, cfg),
+    wedding: { href: `${cfg.base}/wedding`, unread: await weddingNew(kv, 'reader') },
     reading: {
       href: `${cfg.base}/reading-room`,
       unread: Boolean(books && played && books.some((b) => !played.some((p) => p.id === b.id))) || await keepsakesWaiting(kv, cfg),
@@ -963,6 +1020,7 @@ async function renderAdmin(
     csrf: await csrfToken(session, cfg.secret),
     zone: cfg.zone,
     roomNew: await picksWaitingForHim(kv),
+    weddingNew: await weddingNew(kv, 'admin'),
   }), status);
 }
 
@@ -2363,6 +2421,8 @@ export async function handleRequest(request: Request, env: Env, now: Date): Prom
       case 'POST /admin/event/photos/delete': return await eventAdminAction(request, env, cfg, now, 'photo-delete');
       case 'POST /admin/event/clear': return await eventAdminAction(request, env, cfg, now, 'clear');
       case 'GET /present': return await showPresent(request, kv, cfg, now);
+      case 'GET /wedding': return await showWedding(request, kv, cfg, now, url, 'reader');
+      case 'GET /admin/wedding': return await showWedding(request, kv, cfg, now, url, 'admin');
       case 'POST /present/progress': return await handleCrosswordProgress(request, kv, cfg, now);
       case 'GET /admin/present': return await showPresentPreview(request, kv, cfg, now, url);
       case 'GET /gift': return await showGift(request, kv, cfg, now);

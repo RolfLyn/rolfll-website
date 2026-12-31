@@ -75,10 +75,11 @@ ${REPLY_STYLE}
 .event-link .event-hint { display: block; font-size: 1rem; color: #d8cdbd; }
 .event-link.waiting svg { filter: drop-shadow(0 0 6px rgba(242, 200, 121, 0.9)); }
 .reading-link { text-align: center; margin: 2.75rem 0 0; }
-.reading-link + .after-dark-link { margin-top: 1rem; }
-.reading-link a { color: var(--muted); font-style: italic; text-decoration: none; font-size: 1.05rem; }
-.reading-link svg { width: 1.2em; height: 1.2em; vertical-align: -0.22em; margin-right: 0.4rem; }
-.after-dark-link a.unread::after, .reading-link a.unread::after { content: ''; display: inline-block; width: 0.45rem; height: 0.45rem; margin-left: 0.45rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); vertical-align: middle; }
+.reading-link + .after-dark-link, .reading-link + .wedding-link, .wedding-link + .after-dark-link { margin-top: 1rem; }
+.wedding-link { text-align: center; margin: 2.75rem 0 0; }
+.wedding-link a, .reading-link a { color: var(--muted); font-style: italic; text-decoration: none; font-size: 1.05rem; }
+.wedding-link svg, .reading-link svg { width: 1.2em; height: 1.2em; vertical-align: -0.22em; margin-right: 0.4rem; }
+.after-dark-link a.unread::after, .reading-link a.unread::after, .wedding-link a.unread::after { content: ''; display: inline-block; width: 0.45rem; height: 0.45rem; margin-left: 0.45rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); vertical-align: middle; }
 `;
 
 const ADMIN_STYLE = `
@@ -359,6 +360,8 @@ export const GIFT_ICON = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M
 const HOUSE_ICON = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 14 16 4l12 10" fill="#7c3d30"/><path d="M7 13h18v15H7z" fill="#f4e8d3" stroke="#4a3324" stroke-width="1.5"/><path d="M13 28v-7a3 3 0 0 1 6 0v7z" fill="#f2c879"/></svg>';
 
 // A small open book for the reading room link.
+// Two small hearts, one tucked behind the other: nothing that looks like a ring.
+const RINGLESS_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M9 19s-6-3.8-6-8.2C3 8.6 4.6 7 6.5 7c1.2 0 2 .6 2.5 1.4C9.5 7.6 10.3 7 11.5 7 13.4 7 15 8.6 15 10.8 15 15.2 9 19 9 19z"/><path d="M15.6 7.4c.5-.3 1.1-.4 1.9-.4 1.9 0 3.5 1.6 3.5 3.8 0 3.6-4 6.6-5.4 7.6"/></svg>';
 const BOOK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5z"/><path d="M12 6.5v13"/></svg>';
 
 // A glowing dot on the moon link until she has opened the newest entry (remembered on her phone only).
@@ -373,10 +376,11 @@ const UNREAD_SCRIPT = `<script>
 })();
 </script>`;
 
-export function readerPage({ current, archive, mediaBase, preview = false, sky = null, replies = null, reply, unsent, afterDark = null, reading = null, event = null, gift = null, home = null, countdown = null, opening = null }: {
+export function readerPage({ current, archive, mediaBase, preview = false, sky = null, replies = null, reply, unsent, afterDark = null, reading = null, wedding = null, event = null, gift = null, home = null, countdown = null, opening = null }: {
   current: Note | null; archive: Note[]; mediaBase: string; preview?: boolean; sky?: Sky | null;
   replies?: Reply[] | null; reply?: ReplyForm; unsent?: string; afterDark?: { href: string; newest: string } | null;
   reading?: { href: string; unread: boolean } | null;
+  wedding?: { href: string; unread: boolean } | null;
   event?: { href: string; title: string; waiting: boolean } | null;
   gift?: { href: string; title: string; waiting: boolean } | null;
   home?: { href: string; title: string; hint: string; waiting: boolean } | null;
@@ -420,6 +424,10 @@ ${UNREAD_SCRIPT}`
     ? `
 <p class="reading-link"><a href="${escapeHtml(reading.href)}"${reading.unread ? ' class="unread"' : ''}>${BOOK_ICON}The reading room</a></p>`
     : '';
+  const vows = wedding
+    ? `
+<p class="wedding-link"><a href="${escapeHtml(wedding.href)}"${wedding.unread ? ' class="unread"' : ''}>${RINGLESS_ICON}Our wedding</a></p>`
+    : '';
   const way = event
     ? `<a class="event-link${event.waiting ? ' waiting' : ''}" href="${escapeHtml(event.href)}">${HOUSE_ICON}<span><span class="event-title">${escapeHtml(event.title)}</span><span class="event-hint">${event.waiting ? 'A door is waiting for you' : 'Open the calendar'}</span></span></a>
 `
@@ -437,7 +445,7 @@ ${UNREAD_SCRIPT}`
 <style>${EQUATION_STYLE}</style>
 ${equationScript()}` : '';
   const shut = opening ? openingCard(opening, GIFT_ICON) + (opening.left > 0 ? OPENING_SCRIPT : '') : '';
-  return readerShell(top + shut + present + dream + way + today + room + door + past + game + replyScript + equations);
+  return readerShell(top + shut + present + dream + way + today + room + vows + door + past + game + replyScript + equations);
 }
 
 export function errorPage(message: string): string {
@@ -467,6 +475,7 @@ export interface AdminPageData {
   csrf: string;
   /** Her picks from a document came in and he hasn't looked yet. */
   roomNew?: boolean;
+  weddingNew?: boolean;
   flash?: string;
   error?: string;
   meetings?: Meeting[];
@@ -532,7 +541,7 @@ export function adminPage(d: AdminPageData): string {
 
   return adminShell(`
 <h1>Notes</h1>
-<p><a href="${escapeHtml(`${d.base}/admin/after-dark`)}">After dark ☾</a> · <a href="${escapeHtml(`${d.base}/admin/reading-room`)}">Reading room${d.roomNew ? ' <span class="dot" title="Her picks are in">&#9679;</span>' : ''}</a> · <a href="${escapeHtml(`${d.base}/admin/event`)}">Special event</a> · <a href="${escapeHtml(`${d.base}/admin/gift`)}">Gift</a> · <a href="${escapeHtml(`${d.base}/admin/home`)}">Our future home</a> · <a href="${escapeHtml(`${d.base}/admin/present`)}">Present: before</a> / <a href="${escapeHtml(`${d.base}/admin/present?open=1`)}">after</a></p>
+<p><a href="${escapeHtml(`${d.base}/admin/after-dark`)}">After dark ☾</a> · <a href="${escapeHtml(`${d.base}/admin/reading-room`)}">Reading room${d.roomNew ? ' <span class="dot" title="Her picks are in">&#9679;</span>' : ''}</a> · <a href="${escapeHtml(`${d.base}/admin/wedding`)}">Our wedding${d.weddingNew ? ' <span class="dot" title="Something new">&#9679;</span>' : ''}</a> · <a href="${escapeHtml(`${d.base}/admin/event`)}">Special event</a> · <a href="${escapeHtml(`${d.base}/admin/gift`)}">Gift</a> · <a href="${escapeHtml(`${d.base}/admin/home`)}">Our future home</a> · <a href="${escapeHtml(`${d.base}/admin/present`)}">Present: before</a> / <a href="${escapeHtml(`${d.base}/admin/present?open=1`)}">after</a></p>
 ${d.flash ? `<p class="flash">${escapeHtml(d.flash)}</p>` : ''}
 ${errorLine(d.error)}
 <h2>Showing today (${formatDate(d.today)})</h2>
