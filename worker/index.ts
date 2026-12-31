@@ -72,7 +72,7 @@ import { parseCrossword, opensIn, checkProgress, parseProgress, type Crossword }
 import { crosswordPage, shutPage } from './crossword-views';
 import {
   parseWeddingLog, parseWeddingSettings, mergeWedding, markSeen as markWeddingSeen, parseIdeaForm, addIdea, editIdea, react as weddingReact,
-  toggle as weddingToggle, addComment as addWeddingComment, removeComment as removeWeddingComment, removeThing, WEDDING_LIMITS, weddingKeys,
+  toggle as weddingToggle, addComment as addWeddingComment, removeComment as removeWeddingComment, removeThing, WEDDING_LIMITS, weddingKeys, parseGuestForm, addGuest, editGuest, parseName,
   type WeddingLog, type WeddingSettings, type Reaction,
 } from './wedding';
 import { weddingPage } from './wedding-views';
@@ -640,6 +640,51 @@ async function weddingAction(request: Request, env: Env, cfg: Config, now: Date,
       if (!comment) return notFound();
       await store(removeWeddingComment(log, id));
       return back(tab, `#idea-${comment.idea}`);
+    }
+    case 'add-guest': {
+      const { draft, error } = parseGuestForm(get, settings);
+      if (error) return refuse(error);
+      if (log.guests.length >= WEDDING_LIMITS.guestsPerPerson) return refuse(`The list holds ${WEDDING_LIMITS.guestsPerPerson} guests each.`);
+      await store(addGuest(log, { id: crypto.randomUUID(), ...draft, at }));
+      return back('guests');
+    }
+    case 'edit-guest': {
+      if (!view.guests.some((g) => g.id === id)) return notFound();
+      const { draft, error } = parseGuestForm(get, settings);
+      if (error) return refuse(error);
+      await store(editGuest(log, { id, ...draft, at }));
+      return back('guests', `#guest-${id}`);
+    }
+    case 'topic-add': case 'topic-rename': case 'topic-remove':
+    case 'group-add': case 'group-rename': case 'group-remove': {
+      const kind = act.startsWith('topic') ? 'topics' : 'groups';
+      const list = settings[kind];
+      const save = async (next: typeof list) => {
+        await kv.put(WEDDING_SETTINGS_KEY, JSON.stringify({ ...settings, [kind]: next }));
+        return back(tab);
+      };
+      if (act.endsWith('-add')) {
+        const name = parseName(get('name'));
+        if (!name) return refuse(`A name needs up to ${WEDDING_LIMITS.name} characters.`);
+        const max = kind === 'topics' ? WEDDING_LIMITS.topics : WEDDING_LIMITS.groups;
+        if (list.length >= max) return refuse(`There can be up to ${max} ${kind}.`);
+        const slug = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || kind.slice(0, -1);
+        const newId = `${slug}-${crypto.randomUUID().replace(/-/g, '').slice(0, 4)}`;
+        return save([...list, { id: newId, name }]);
+      }
+      const item = list.find((x) => x.id === id);
+      if (!item) return notFound();
+      if (act.endsWith('-rename')) {
+        const name = parseName(get('name'));
+        if (!name) return refuse(`A name needs up to ${WEDDING_LIMITS.name} characters.`);
+        return save(list.map((x) => (x.id === id ? { ...x, name } : x)));
+      }
+      if (list.length === 1) return refuse(kind === 'topics' ? 'At least one topic has to stay.' : 'At least one group has to stay.');
+      const used = kind === 'topics'
+        ? view.topics.find((t) => t.id === id)!.ideas.length > 0
+        : view.guests.some((x) => x.group === id);
+      if (used) return refuse(kind === 'topics' ? 'Move or remove its ideas first.' : 'Move or remove its guests first.');
+      return save(list.filter((x) => x.id !== id));
     }
     default:
       return refuse('That did not work. Please try again.');

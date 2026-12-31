@@ -239,3 +239,65 @@ describe('photos', () => {
     expect((await page(`/media/${saved.photo!.key}`, '')).status).toBe(404);
   });
 });
+
+describe('guests, topics and groups', () => {
+  async function ready() {
+    const s = await setup();
+    const rc = await s.csrf('/wedding', s.reader);
+    const ac = await s.csrf('/admin/wedding', s.admin);
+    const her = (fields: Record<string, string>) => s.post('/wedding/save', s.reader, { csrf: rc, tab: 'guests', ...fields });
+    const him = (fields: Record<string, string>) => s.post('/admin/wedding/save', s.admin, { csrf: ac, tab: 'guests', ...fields });
+    const settings = () => JSON.parse(s.kv.data.get('wedding_settings') ?? 'null');
+    return { ...s, her, him, settings };
+  }
+
+  it('adds and edits a guest and counts them', async () => {
+    const s = await ready();
+    const res = await s.her({ do: 'add-guest', name: 'A Guest', group: 'friends', side: 'hers', sure: 'hope', note: '' });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('Location')).toBe('/for-you/wedding?tab=guests');
+    await s.him({ do: 'add-guest', name: 'B Guest', group: 'family', side: 'his', sure: 'must', note: 'plus one?' });
+    const id = parseWeddingLog(s.kv.data.get('wedding_reader') ?? null).guests[0].id;
+    await s.him({ do: 'edit-guest', id, name: 'A Guest', group: 'friends', side: 'both', sure: 'must', note: '' });
+    const body = (await s.page('/wedding?tab=guests', s.reader)).body;
+    expect(body).toContain('2 guests: 1 his, 0 hers, 1 both. 2 must, 0 hope, 0 maybe.');
+    expect(body).toContain('plus one?');
+  });
+
+  it('refuses an unknown group on a guest, keeping what was typed', async () => {
+    const s = await ready();
+    const res = await s.her({ do: 'add-guest', name: 'Keep Name', group: 'nope', side: 'hers', sure: 'hope' });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('value="Keep Name"');
+    expect((await s.her({ do: 'edit-guest', id: A, name: 'x', group: 'friends', side: 'hers', sure: 'hope' })).status).toBe(404);
+  });
+
+  it('adds, renames and removes a topic, but not one with ideas', async () => {
+    const s = await ready();
+    expect((await s.her({ do: 'topic-add', name: 'The cake' })).status).toBe(303);
+    const cake = s.settings().topics.at(-1);
+    expect(cake.name).toBe('The cake');
+    expect(cake.id).toMatch(/^the-cake-[a-z0-9]{4}$/);
+    await s.him({ do: 'topic-rename', id: cake.id, name: 'Cake' });
+    expect(s.settings().topics.at(-1).name).toBe('Cake');
+    await s.her({ do: 'add-idea', topic: 'venue', title: 'A barn' });
+    const refused = await s.her({ do: 'topic-remove', id: 'venue' });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain('Move or remove its ideas first.');
+    expect((await s.him({ do: 'topic-remove', id: cake.id })).status).toBe(303);
+    expect(s.settings().topics.some((t: { id: string }) => t.id === cake.id)).toBe(false);
+    expect((await s.her({ do: 'topic-rename', id: 'nope', name: 'x' })).status).toBe(404);
+    expect((await s.her({ do: 'topic-add', name: '   ' })).status).toBe(400);
+  });
+
+  it('will not remove a group in use, or the last topic or group', async () => {
+    const s = await ready();
+    await s.her({ do: 'add-guest', name: 'A', group: 'friends', side: 'hers', sure: 'hope' });
+    expect((await s.her({ do: 'group-remove', id: 'friends' })).status).toBe(400);
+    for (const id of ['family', 'work', 'other']) expect((await s.her({ do: 'group-remove', id })).status).toBe(303);
+    s.kv.data.set('wedding_settings', JSON.stringify({ topics: [{ id: 'venue', name: 'Venue' }], groups: [{ id: 'friends', name: 'Friends' }] }));
+    expect((await s.her({ do: 'topic-remove', id: 'venue' })).status).toBe(400);
+    await s.her({ do: 'remove', id: parseWeddingLog(s.kv.data.get('wedding_reader') ?? null).guests[0].id });
+    expect((await s.her({ do: 'group-remove', id: 'friends' })).status).toBe(400);
+  });
+});
