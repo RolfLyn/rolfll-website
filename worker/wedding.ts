@@ -244,3 +244,95 @@ export function parseName(value: string): string | null {
   const name = value.trim();
   return name !== '' && name.length <= WEDDING_LIMITS.name ? name : null;
 }
+
+export interface ViewComment { id: string; text: string; at: string; author: Person }
+
+export interface ViewIdea extends Idea {
+  /** Who added it first. */
+  author: Person;
+  reactions: Partial<Record<Person, Reaction>>;
+  comments: ViewComment[];
+  flagged: boolean;
+  chosen: boolean;
+  /** Both love it. */
+  canChoose: boolean;
+  isNew: boolean;
+}
+
+export interface ViewGuest extends Guest { author: Person; isNew: boolean }
+
+export interface WeddingView {
+  topics: (Named & { ideas: ViewIdea[]; newCount: number })[];
+  chosen: ViewIdea[];
+  talk: ViewIdea[];
+  guests: ViewGuest[];
+  counts: { total: number; his: number; hers: number; both: number; must: number; hope: number; maybe: number };
+  newCount: number;
+}
+
+const PEOPLE: Person[] = ['reader', 'admin'];
+
+function newest<T extends { at: string }>(items: T[]): T | undefined {
+  return items.reduce<T | undefined>((best, x) => (!best || x.at > best.at ? x : best), undefined);
+}
+
+/** One view of both logs, for `me`: what the other person did since `me` last looked is new. */
+export function mergeWedding(logs: Record<Person, WeddingLog>, settings: WeddingSettings, me: Person): WeddingView {
+  const other: Person = me === 'reader' ? 'admin' : 'reader';
+  const seen = logs[me].seen;
+  const gone = new Set(PEOPLE.flatMap((p) => logs[p].gone));
+  const after = (at: string) => seen === '' || at > seen;
+
+  const ideas: ViewIdea[] = PEOPLE.flatMap((author) => logs[author].ideas.filter((i) => !gone.has(i.id)).map((original) => {
+    const edits = PEOPLE.flatMap((p) => logs[p].ideaEdits.filter((e) => e.id === original.id).map((e) => ({ e, by: p })));
+    const last = newest(edits.map((x) => ({ ...x, at: x.e.at })));
+    const current = last && last.e.at >= original.at ? last.e : original;
+    const reactions: Partial<Record<Person, Reaction>> = {};
+    for (const p of PEOPLE) {
+      const r = logs[p].reactions.find((x) => x.idea === original.id);
+      if (r) reactions[p] = r.value;
+    }
+    const comments = PEOPLE.flatMap((p) => logs[p].comments.filter((c) => c.idea === original.id)
+      .map((c) => ({ id: c.id, text: c.text, at: c.at, author: p })))
+      .sort((a, b) => a.at.localeCompare(b.at));
+    const state = (which: 'flags' | 'chosen') => newest(PEOPLE.flatMap((p) => logs[p][which].filter((t) => t.idea === original.id)))?.on ?? false;
+    const canChoose = reactions.reader === 'love' && reactions.admin === 'love';
+    const isNew = (author === other && after(original.at)) ||
+      edits.some((x) => x.by === other && after(x.e.at)) ||
+      comments.some((c) => c.author === other && after(c.at));
+    return {
+      ...current, id: original.id, author, reactions, comments,
+      flagged: state('flags'), chosen: canChoose && state('chosen'), canChoose, isNew,
+    };
+  }));
+
+  const known = new Set(settings.topics.map((t) => t.id));
+  const lastTopic = settings.topics[settings.topics.length - 1].id;
+  const topics = settings.topics.map((t) => {
+    const inTopic = ideas.filter((i) => (known.has(i.topic) ? i.topic : lastTopic) === t.id).sort((a, b) => b.at.localeCompare(a.at));
+    return { ...t, ideas: inTopic, newCount: inTopic.filter((i) => i.isNew).length };
+  });
+  const ordered = topics.flatMap((t) => t.ideas);
+
+  const guests: ViewGuest[] = PEOPLE.flatMap((author) => logs[author].guests.filter((g) => !gone.has(g.id)).map((original) => {
+    const edits = PEOPLE.flatMap((p) => logs[p].guestEdits.filter((e) => e.id === original.id).map((e) => ({ ...e, by: p })));
+    const last = newest(edits);
+    const current = last && last.at >= original.at ? last : original;
+    const isNew = (author === other && after(original.at)) || edits.some((x) => x.by === other && after(x.at));
+    return { ...pick(current, GUEST_KEYS), id: original.id, author, isNew };
+  })).sort((a, b) => a.name.localeCompare(b.name));
+
+  const count = (f: (g: Guest) => boolean) => guests.filter(f).length;
+  return {
+    topics,
+    chosen: ordered.filter((i) => i.chosen),
+    talk: ordered.filter((i) => i.flagged),
+    guests,
+    counts: {
+      total: guests.length,
+      his: count((g) => g.side === 'his'), hers: count((g) => g.side === 'hers'), both: count((g) => g.side === 'both'),
+      must: count((g) => g.sure === 'must'), hope: count((g) => g.sure === 'hope'), maybe: count((g) => g.sure === 'maybe'),
+    },
+    newCount: ideas.filter((i) => i.isNew).length + guests.filter((g) => g.isNew).length,
+  };
+}

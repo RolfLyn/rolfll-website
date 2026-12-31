@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_WEDDING_SETTINGS, EMPTY_WEDDING_LOG, parseIdeaForm, parseGuestForm, parseName, parseWeddingLog, parseWeddingSettings,
-  addIdea, editIdea, react, toggle, addComment, removeComment, addGuest, editGuest, removeThing, markSeen,
+  addIdea, editIdea, react, toggle, addComment, removeComment, addGuest, editGuest, removeThing, markSeen, mergeWedding,
 } from '../worker/wedding';
-import { A, B, C, T1, T2, T3, idea, guest } from './wedding-fixtures';
+import { A, B, C, D, T1, T2, T3, idea, guest } from './wedding-fixtures';
 
 const s = DEFAULT_WEDDING_SETTINGS;
 const f = (o: Record<string, string>) => (n: string) => o[n] ?? '';
@@ -80,5 +80,69 @@ describe('wedding logs', () => {
     expect(removeThing(log, A)).toMatchObject({ ideas: [], ideaEdits: [], reactions: [], comments: [], flags: [], chosen: [], gone: [A] });
     const g = removeThing(editGuest(addGuest(EMPTY_WEDDING_LOG, guest(B)), guest(B)), B);
     expect(g).toMatchObject({ guests: [], guestEdits: [], gone: [B] });
+  });
+});
+
+describe('merging both logs', () => {
+  const E = EMPTY_WEDDING_LOG;
+  const view = (reader: typeof E, admin: typeof E, me: 'reader' | 'admin' = 'reader', settings = s) => mergeWedding({ reader, admin }, settings, me);
+  const ids = (list: { id: string }[]) => list.map((i) => i.id);
+  const topic = (v: ReturnType<typeof view>, id: string) => v.topics.find((t) => t.id === id)!;
+
+  it('drops ideas either of them deleted', () => {
+    const reader = addIdea(addIdea(E, idea(A)), idea(B));
+    const admin = removeThing(E, A);
+    expect(ids(topic(view(reader, admin), 'venue').ideas)).toEqual([B]);
+  });
+  it('lets the newest edit win, from either side', () => {
+    const reader = editIdea(addIdea(E, idea(A)), idea(A, { title: 'hers', at: T2 }));
+    const admin = editIdea(E, idea(A, { title: 'his', at: T3, topic: 'music' }));
+    const v = view(reader, admin);
+    expect(topic(v, 'music').ideas.map((i) => [i.title, i.author])).toEqual([['his', 'reader']]);
+    expect(topic(v, 'venue').ideas).toEqual([]);
+  });
+  it('needs two loves to choose, and unchooses when a love goes', () => {
+    const reader = react(addIdea(E, idea(A)), A, 'love', T1);
+    let admin = toggle(E, 'chosen', A, true, T2);
+    expect(view(reader, admin).chosen).toEqual([]);
+    expect(topic(view(reader, admin), 'venue').ideas[0].canChoose).toBe(false);
+    admin = react(admin, A, 'love', T1);
+    const v = view(reader, admin);
+    expect(ids(v.chosen)).toEqual([A]);
+    expect(v.chosen[0]).toMatchObject({ chosen: true, canChoose: true, reactions: { reader: 'love', admin: 'love' } });
+    admin = react(admin, A, 'maybe', T3);
+    expect(view(reader, admin).chosen).toEqual([]);
+  });
+  it('flags and unflags with the newest toggle from either side', () => {
+    const reader = toggle(addIdea(E, idea(A)), 'flags', A, true, T1);
+    expect(ids(view(reader, E).talk)).toEqual([A]);
+    expect(view(reader, toggle(E, 'flags', A, false, T2)).talk).toEqual([]);
+    expect(ids(view(reader, toggle(E, 'flags', A, false, '2026-12-01T00:00:00.000Z')).talk)).toEqual([A]);
+  });
+  it('shows what the other added since I last looked as new, not my own', () => {
+    const reader = markSeen(addIdea(E, idea(A, { at: T3 })), T2);
+    const admin = addComment(addIdea(E, idea(B, { at: T1 })), { id: C, idea: B, text: 'hi', at: T3 });
+    const v = view(reader, admin, 'reader');
+    expect(topic(v, 'venue').ideas.map((i) => [i.id, i.isNew])).toEqual([[A, false], [B, true]]);
+    expect(topic(v, 'venue').newCount).toBe(1);
+    expect(v.newCount).toBe(1);
+    expect(view(reader, markSeen(admin, T3), 'admin').newCount).toBe(0);
+    expect(view(addGuest(E, guest(D, { at: T3 })), markSeen(E, T2), 'admin').guests[0].isNew).toBe(true);
+  });
+  it('puts an idea whose topic was removed in the last topic', () => {
+    const v = view(addIdea(E, idea(A, { topic: 'gone-topic' })), E);
+    expect(ids(topic(v, 'else').ideas)).toEqual([A]);
+  });
+  it('lists comments from both, oldest first, with who wrote them', () => {
+    const reader = addComment(addIdea(E, idea(A)), { id: C, idea: A, text: 'second', at: T2 });
+    const admin = addComment(E, { id: D, idea: A, text: 'first', at: T1 });
+    expect(topic(view(reader, admin), 'venue').ideas[0].comments.map((c) => [c.text, c.author])).toEqual([['first', 'admin'], ['second', 'reader']]);
+  });
+  it('counts guests by side and sureness, sorted by name', () => {
+    const reader = addGuest(addGuest(E, guest(A, { name: 'Zed', side: 'his', sure: 'hope' })), guest(B, { name: 'Amy', side: 'hers' }));
+    const admin = editGuest(addGuest(E, guest(C, { name: 'Bo', sure: 'maybe' })), guest(A, { name: 'Zed', side: 'his', sure: 'must', at: T2 }));
+    const v = view(reader, admin);
+    expect(v.guests.map((g) => g.name)).toEqual(['Amy', 'Bo', 'Zed']);
+    expect(v.counts).toEqual({ total: 3, his: 1, hers: 1, both: 1, must: 2, hope: 0, maybe: 1 });
   });
 });
